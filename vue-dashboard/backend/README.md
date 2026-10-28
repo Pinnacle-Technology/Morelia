@@ -49,6 +49,10 @@ flask --app app run --debug
 
 ## Operational rules
 
+For Windows resource failures or recording stalls, use the opt-in
+[resource diagnostic probe](tools/diagnose_resources.md). It records system and
+process counters alongside PVFS progress without opening acquisition devices.
+
 For USB presence, connection, or recovery errors, inspect the automatic
 [hardware diagnostic events](tools/hardware_diagnostics.md) in the session log.
 They include the inventory used by the backend, exact target identity, failure
