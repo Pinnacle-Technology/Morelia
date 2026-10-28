@@ -15,7 +15,7 @@ from app import create_app
 from app.database import db
 from app.domain.enums import SinkType
 from app.models.output_file import OutputFile
-from app.output.managed_pvfs_sink import ManagedPvfsSink
+from app.output.managed_pvfs_sink import ManagedPvfsSink, ManagedPvfsSinkError
 from app.output.pvfs_merger import _read_channel
 from app.runtime_child import pvfs_acquisition as acquisition
 from app.runtime_child.acknowledged_dataflow import (
@@ -23,7 +23,7 @@ from app.runtime_child.acknowledged_dataflow import (
     ShutdownReporter,
 )
 from app.runtime_child.acknowledged_monitor import AcknowledgedDataFlowMonitor
-from app.runtime_child.driver import RuntimePhase
+from app.runtime_child.driver import RuntimePhase, SinkDeliveryState, SinkHealth
 from app.runtime_child.morelia import MoreliaRuntime, _normalize_sink_error
 from app.runtime_host.manifest import SinkConfig
 from pvfs_tools.Core.pvfs_data_file import PvfsDataFile
@@ -220,6 +220,130 @@ def test_shared_shutdown_budget_can_only_shorten():
     assert reporter.shutdown_deadline == 100
     flow.publish_shutdown_deadline(90, 0)
     assert reporter.shutdown_deadline == 90
+
+
+@pytest.mark.parametrize("process", [False, True])
+def test_pvfs_replacement_health_requires_current_confirmed_writes(app, tmp_path, process):
+    runtime = MoreliaRuntime.__new__(MoreliaRuntime)
+    runtime._database_config = {"SQLALCHEMY_DATABASE_URI": app.config["SQLALCHEMY_DATABASE_URI"]}
+    runtime._sink_error_queue = Queue()
+    runtime._sink_reports = {}
+    runtime._sink_outputs = {}
+    runtime._sink_seq = {}
+    runtime._failed_output_ids = set()
+    runtime._manifest = SimpleNamespace(policy="recommend", device_flows=[SimpleNamespace(
+        device_id="device", sinks=[SinkConfig(sink_id="sink", name="sink", type=SinkType.PVFS,
+                                             parameters={"file_path": "status.pvfs"})],
+    )])
+
+    def receive(event):
+        runtime._sink_error_queue.put(_normalize_sink_error(event))
+
+    def status():
+        runtime._drain_sink_errors()
+        assert set(runtime._sink_reports) == {("device", "sink")}
+        return runtime._sink_reports[("device", "sink")]
+
+    old = ManagedPvfsSink(path=tmp_path / "status.pvfs", dataflow_id="runtime",
+                          device_id="device", sink_id="sink", channels=["EEG1"],
+                          sample_rate=8, use_writer_process=process)
+    old.bind_error_callback(receive)
+    old.open()
+    assert status().delivery is SinkDeliveryState.PENDING
+    old.write_frame([11.0])
+    old.flush()
+    assert status().health is SinkHealth.HEALTHY
+    old._fail("PVFS writer failed: AssertionError:")
+    with pytest.raises(ManagedPvfsSinkError):
+        old.close()
+    assert status().health is SinkHealth.FAILED
+    old_id = old.record.output_id
+
+    replacement = ManagedPvfsSink(**old.get_dict())
+    replacement.bind_error_callback(receive)
+    with replacement:
+        assert status().health is SinkHealth.DEGRADED
+        assert status().delivery is SinkDeliveryState.PENDING
+        replacement.write_frame([float("nan")], recorded=False)
+        replacement.flush()
+        assert status().health is SinkHealth.DEGRADED
+        replacement.write_frame([22.0])
+        assert status().health is SinkHealth.DEGRADED
+        replacement.flush()
+        assert status().health is SinkHealth.HEALTHY
+        assert status().delivery is SinkDeliveryState.DELIVERED
+        old.report_sink_status({"state": "terminal", "message": "late old writer error",
+                                "sink_id": "ManagedPvfsSink", "source_id": "COM3"})
+        old.report_sink_status({"state": "recovering"})
+        assert status().health is SinkHealth.HEALTHY
+        assert old_id in runtime._failed_output_ids
+
+    reader = PvfsDataFile()
+    assert reader.open(replacement.record.path)
+    try:
+        _, values = _read_channel(reader.open_channel("EEG1"))
+        assert math.isnan(values[0])
+        assert values[1] == 22.0
+    finally:
+        reader.close()
+    assert db.session.get(OutputFile, old.record.id).acquisition_state == "interrupted"
+
+
+def test_current_pvfs_failure_survives_delayed_success_and_preserves_loss():
+    runtime = MoreliaRuntime.__new__(MoreliaRuntime)
+    runtime._sink_error_queue = Queue()
+    runtime._sink_reports = {}
+    runtime._sink_outputs = {}
+    runtime._sink_seq = {}
+    runtime._failed_output_ids = set()
+    runtime._manifest = SimpleNamespace(policy="recommend", device_flows=[SimpleNamespace(
+        device_id="device", sinks=[SimpleNamespace(sink_id="sink", type=SinkType.PVFS)],
+    )])
+    base = {"source_id": "device", "sink_id": "sink", "sink_class": "ManagedPvfsSink"}
+
+    def report(index, output, state, **extra):
+        runtime._sink_error_queue.put({**base, "segment_index": index, "output_id": output,
+                                       "state": state, **extra})
+        runtime._drain_sink_errors()
+        return runtime._sink_reports[("device", "sink")]
+
+    report(0, "old", "terminal", sample_loss=3, byte_loss=24)
+    assert report(1, "new", "recovering").health is SinkHealth.DEGRADED
+    healthy = report(1, "new", "healthy")
+    assert healthy.health is SinkHealth.HEALTHY
+    assert (healthy.sample_loss, healthy.byte_loss) == (3, 24)
+    assert report(0, "old", "terminal").health is SinkHealth.HEALTHY
+    assert report(1, "new", "terminal").health is SinkHealth.FAILED
+    assert report(1, "new", "healthy").health is SinkHealth.FAILED
+    assert report(1, "new", "recovering").health is SinkHealth.FAILED
+    assert report(0, "old", "healthy").health is SinkHealth.FAILED
+
+
+def test_queued_old_pvfs_failure_does_not_restart_a_replacement():
+    runtime = MoreliaRuntime.__new__(MoreliaRuntime)
+    runtime._sink_error_queue = Queue()
+    runtime._sink_reports = {}
+    runtime._sink_outputs = {}
+    runtime._sink_seq = {}
+    runtime._failed_output_ids = set()
+    runtime._sink_recovery_attempted = set()
+    runtime._local_cancel = threading.Event()
+    runtime._phase = RuntimePhase.RUNNING
+    runtime._stream_by_device = {"device": 0}
+    runtime._manifest = SimpleNamespace(policy="automate", device_flows=[SimpleNamespace(
+        device_id="device", sinks=[SimpleNamespace(sink_id="sink", type=SinkType.PVFS)],
+    )])
+    calls = []
+    runtime._watchdog = SimpleNamespace(
+        stream_command=lambda *a, **kw: calls.append((a, kw)) or {"ok": True},
+    )
+    base = {"source_id": "device", "sink_id": "sink", "sink_class": "ManagedPvfsSink"}
+    for index, output, state in [(0, "old", "terminal"), (1, "new", "recovering")]:
+        runtime._sink_error_queue.put({**base, "segment_index": index,
+                                       "output_id": output, "state": state})
+    runtime._drain_sink_errors()
+    assert calls == []
+    assert runtime._sink_reports[("device", "sink")].health is SinkHealth.DEGRADED
 
 
 @pytest.mark.parametrize("policy, expected", [("automate", 1), ("recommend", 0)])

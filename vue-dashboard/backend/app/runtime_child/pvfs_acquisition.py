@@ -208,6 +208,8 @@ def get_data(
     with ExitStack() as stack:
         stack.callback(pod.close_port)
         for sink in sinks:
+            if _is_managed_pvfs(sink) and on_sink_error is not None:
+                sink.bind_error_callback(on_sink_error)
             try:
                 sink.__enter__()
             except BaseException as startup_error:
@@ -222,7 +224,7 @@ def get_data(
                 stack.push(lambda *args, sink=sink: close_pvfs(sink, *args))
                 # Native handles and SQLAlchemy sessions stay on the worker thread.
                 dispatch = legacy_source._SinkDispatch(
-                    sink, source_id, on_sink_error, max_error_message_chars
+                    sink, source_id, sink.report_sink_status, max_error_message_chars
                 )
                 stream.subscribe(on_next=dispatch.send, on_error=dispatch.on_stream_error)
             else:

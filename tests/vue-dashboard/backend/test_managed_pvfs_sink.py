@@ -322,6 +322,7 @@ def test_native_close_false_marks_writer_failure_and_reports_it(tmp_path, app, m
         assert sink.record.termination_reason == "writer_failure"
         assert sink.record.acquisition_state == "interrupted"
 
+    failures = [event for event in failures if event["state"] == "terminal"]
     assert len(failures) == 1
     assert failures[0]["sink_id"] == "pod:test:pvfs"
     assert failures[0]["failure_kind"] == "sink_close"
@@ -365,6 +366,7 @@ def test_unreadable_embedded_catalog_cannot_be_marked_clean(tmp_path, app, monke
         assert sink.record.termination_reason == "writer_failure"
         assert sink.record.acquisition_state == "interrupted"
 
+    failures = [event for event in failures if event["state"] == "terminal"]
     assert len(failures) == 1
     assert "missing expected channels" in failures[0]["message"]
 

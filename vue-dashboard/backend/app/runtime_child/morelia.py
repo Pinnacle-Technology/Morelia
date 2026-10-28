@@ -139,6 +139,7 @@ def _normalize_sink_error(event: object) -> dict[str, Any]:
     return {
         "source_id": get("source_id"),
         "output_id": get("output_id"),
+        "segment_index": get("segment_index"),
         "confirmed_samples": get("confirmed_samples"),
         "sink_id": get("sink_id"),
         "sink_class": get("sink_class"),
@@ -348,6 +349,7 @@ class MoreliaRuntime:
         # Latest sink-write failures, kept separate from device/stream health.
         self._sink_error_queue: Any | None = None
         self._sink_reports: dict[tuple[str, str], SinkReport] = {}
+        self._sink_outputs: dict[tuple[str, str], tuple[int, str]] = {}
         self._sink_seq: dict[tuple[str, str], int] = {}
         self._sink_recovery_attempted: set[str] = set()
         self._failed_output_ids: set[str] = set()
@@ -1671,11 +1673,11 @@ class MoreliaRuntime:
         self._sequence += 1
 
     def _drain_sink_errors(self) -> None:
-        """Apply pending sink-write failures into ``_sink_reports`` (non-blocking)."""
+        """Update sink health and recover current writer failures under the session policy."""
         q = self._sink_error_queue
         if q is None:
             return
-        failed_devices = set()
+        failed_devices = {}
         while True:
             try:
                 event = q.get_nowait()
@@ -1686,8 +1688,21 @@ class MoreliaRuntime:
                 break
             if not isinstance(event, Mapping):
                 continue
+            current = self._is_current_sink_event(event)
             report = self._sink_report_from_event(event)
-            self._sink_reports[(report.source_id, report.sink_id)] = report
+            output_id = event.get("output_id")
+            if current and not (
+                event.get("state") in {"recovering", "recovered", "healthy"}
+                and output_id in self._failed_output_ids
+            ):
+                identity = (report.source_id, report.sink_id)
+                previous = self._sink_reports.get(identity)
+                if previous is not None:
+                    report = replace(
+                        report, sample_loss=max(previous.sample_loss, report.sample_loss),
+                        byte_loss=max(previous.byte_loss, report.byte_loss),
+                    )
+                self._sink_reports[identity] = report
             if event.get("state") == "terminal":
                 candidates = [
                     flow for flow in self._manifest.device_flows
@@ -1710,11 +1725,23 @@ class MoreliaRuntime:
                     if output_id in self._failed_output_ids:
                         continue
                     self._failed_output_ids.add(output_id)
-                failed_devices.update(flow.device_id for flow in matched)
+                if current:
+                    for flow in matched:
+                        failed_devices.setdefault(flow.device_id, []).append(
+                            (report.source_id, report.sink_id, output_id)
+                        )
         policy = getattr(self._manifest.policy, "value", self._manifest.policy)
         if str(policy).lower() != "automate" or self._phase is not RuntimePhase.RUNNING:
             return
         for device_id in sorted(failed_devices):
+            # A replacement may have reported progress in the same queue batch.
+            outputs = getattr(self, "_sink_outputs", {})
+            if not any(
+                self._sink_reports[(source_id, sink_id)].health is SinkHealth.FAILED
+                and outputs.get((source_id, sink_id), (None, output_id))[1] == output_id
+                for source_id, sink_id, output_id in failed_devices[device_id]
+            ):
+                continue
             if device_id in self._sink_recovery_attempted or self._local_cancel.is_set():
                 continue
             self._sink_recovery_attempted.add(device_id)
@@ -1727,6 +1754,23 @@ class MoreliaRuntime:
                 result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
             if not result.get("ok"):
                 _log.error("PVFS recovery requires attention", device_id=device_id, result=result)
+
+    def _is_current_sink_event(self, event) -> bool:
+        """Keep events from superseded PVFS outputs out of current health."""
+        output_id, index = event.get("output_id"), event.get("segment_index")
+        if not isinstance(output_id, str) or type(index) is not int or index < 0:
+            return True
+        identity = (event.get("source_id"), event.get("sink_id"))
+        outputs = self._sink_outputs
+        previous = outputs.get(identity)
+        if previous is not None and (
+            index < previous[0] or (index == previous[0] and output_id != previous[1])
+        ):
+            _log.info("superseded_pvfs_status", source_id=identity[0], sink_id=identity[1],
+                      output_id=output_id, state=event.get("state"), message=event.get("message"))
+            return False
+        outputs[identity] = (index, output_id)
+        return True
 
     def _current_source_read(self, device_id: str) -> dict[str, object] | None:
         """Return this device's source-read status, clearing a stale degraded latch."""
@@ -1921,7 +1965,10 @@ class MoreliaRuntime:
         sink_class = _bounded_text(event.get("sink_class"), 120) or "unknown"
 
         state = event.get("state")
-        if state == "degraded":
+        if state == "recovering":
+            health = SinkHealth.DEGRADED
+            delivery = SinkDeliveryState.PENDING
+        elif state == "degraded":
             health = SinkHealth.DEGRADED
             delivery = SinkDeliveryState.DEGRADED
         elif state in {"recovered", "healthy"}:

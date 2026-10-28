@@ -28,6 +28,7 @@ import multiprocessing as mp
 import os
 import sqlite3
 import time
+import traceback
 from collections.abc import Callable, Iterable
 from contextlib import suppress
 from datetime import UTC, datetime
@@ -199,6 +200,8 @@ def _pvfs_writer_target(commands, receipts, config, segment, shutdown_reporter=N
             else:
                 raise ManagedPvfsSinkError("PVFS unknown command")
     except BaseException as exc:
+        with suppress(Exception):
+            traceback.print_exc()
         legacy_writer = legacy_writer or getattr(exc, "legacy_writer", None)
         state = state or getattr(exc, "legacy_state", None)
         released = legacy_writer is None
@@ -311,6 +314,8 @@ class ManagedPvfsSink:
         self._last_durable_ordinal = 0
         self._consumed_sequence = 0
         self._segment_identity = None
+        self._active_segment_index = -1
+        self._health_confirmed = False
         self._loss_counts = (0, 0)
         self._persisted_count = -1
         self._reservation = None
@@ -458,6 +463,23 @@ class ManagedPvfsSink:
     def bind_error_callback(self, callback: Callable[[dict], None] | None) -> None:
         """Bind the worker-local sink reporter after Morelia reconstruction."""
         self._on_sink_error = callback
+
+    def report_sink_status(self, event: dict) -> None:
+        """Attribute writer status to the segment that produced it."""
+        if self._on_sink_error is None:
+            return
+        try:
+            self._on_sink_error({
+                **event,
+                "source_id": self._device_id or "unknown-source",
+                "sink_id": self._sink_id or "unknown-sink",
+                "sink_class": type(self).__name__,
+                "output_id": self._segment_identity,
+                "segment_index": self._active_segment_index,
+                "timestamp_ns": event.get("timestamp_ns", time.time_ns()),
+            })
+        except Exception:
+            _log.warning("pvfs_status_callback_failed", exc_info=True)
 
     def bind_shutdown_reporter(self, reporter) -> None:
         """Bind the worker-local shutdown reporter after sink reconstruction."""
@@ -645,6 +667,8 @@ class ManagedPvfsSink:
         """
         self._record = managed.record
         self._segment_identity = self._record.output_id
+        self._active_segment_index = self._record.segment_index
+        self._health_confirmed = False
         self._loss_counts = (self._record.sample_loss, self._record.byte_loss)
         self._reservation = managed
         managed.release_file_placeholder()
@@ -668,6 +692,9 @@ class ManagedPvfsSink:
             self._start_writer_process(self._record.path)
         else:
             self._start_in_process(self._record.path)
+        self.report_sink_status({
+            "state": "recovering", "message": "Waiting for confirmed PVFS writes",
+        })
 
     def _start_in_process(self, path: str) -> None:
         try:
@@ -853,6 +880,11 @@ class ManagedPvfsSink:
                 self._callback_context.active = False
             if self._recording_error is not None:
                 raise ManagedPvfsSinkError("PVFS recording callback delivery failed")
+        if (not self._health_confirmed and self._terminal_error is None
+                and ack["first_sample_at"] is not None and ack["last_sample_at"] is not None
+                and self._samples_written > 0):
+            self._health_confirmed = True
+            self.report_sink_status({"state": "healthy", "last_success_seq": self._samples_written})
 
     def _persist_progress(self):
         if self._record is not None and self._samples_written > self._persisted_count:
@@ -1155,6 +1187,7 @@ class ManagedPvfsSink:
             "sink_id": self._sink_id or "unknown-sink",
             "sink_class": type(self).__name__,
             "output_id": self._segment_identity,
+            "segment_index": self._active_segment_index,
             "confirmed_samples": self._samples_written,
             "failure_kind": "sink_close",
             "exception_type": "ManagedPvfsSinkError",
