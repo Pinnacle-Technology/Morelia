@@ -125,6 +125,7 @@ export function deriveRecoveryPresentation(device = {}, diagnostic = {}, {
     visible: hasProgress || (device.recovery_state != null && device.recovery_state !== "idle") || stage != null,
     stage,
     current,
+    connectedAndStreaming: current && VERIFIED_STEPS.has(stage) && freshData,
     title,
     heading: current ? "Current step" : "Last reported step",
     explanation: current ? explanation : "This is the last recorded recovery state. It does not describe current device activity.",
