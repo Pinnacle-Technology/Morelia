@@ -1,19 +1,36 @@
+from importlib import import_module as _import_module
+
 from Morelia.Stream.sink.sink_interface import SinkInterface
-from Morelia.Stream.sink.influx_sink import InfluxSink
-from Morelia.Stream.sink.csv_sink import CSVSink
-from Morelia.Stream.sink.edf_sink import EDFSink
-from Morelia.Stream.sink.pvfs_sink import PvfsSink
-from Morelia.Stream.sink.quest_sink import QuestSink
-from Morelia.Stream.sink.buffer_sink import BufferSink
-from Morelia.Stream.sink.udp_sink import UDPSink
-from Morelia.Stream.sink.osc_sink import OSCSink
+
+_SINK_MODULES = {
+    "InfluxSink": "influx_sink",
+    "CSVSink": "csv_sink",
+    "EDFSink": "edf_sink",
+    "PvfsSink": "pvfs_sink",
+    "QuestSink": "quest_sink",
+    "BufferSink": "buffer_sink",
+    "UDPSink": "udp_sink",
+    "OSCSink": "osc_sink",
+    "PlotSink": "plot_sink",
+    "PlotDisplay": "plot_sink",
+}
+
+# Keep wildcard imports compatible without loading the optional Qt plotting backend.
+__all__ = [
+    "SinkInterface", "InfluxSink", "CSVSink", "EDFSink", "PvfsSink",
+    "QuestSink", "BufferSink", "UDPSink", "OSCSink",
+]
 
 
 def __getattr__(name: str):
-    """Lazy import for PlotSink/PlotDisplay so Qt is only loaded when needed."""
-    if name in ("PlotSink", "PlotDisplay"):
-        from Morelia.Stream.sink.plot_sink import PlotSink, PlotDisplay
-        globals()["PlotSink"] = PlotSink
-        globals()["PlotDisplay"] = PlotDisplay
-        return globals()[name]
-    raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    """Load a sink's dependencies only when a caller requests that sink."""
+    module_name = _SINK_MODULES.get(name)
+    if module_name is None:
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+    sink = getattr(_import_module(f".{module_name}", __name__), name)
+    globals()[name] = sink
+    return sink
+
+
+def __dir__():
+    return sorted(set(globals()) | _SINK_MODULES.keys())

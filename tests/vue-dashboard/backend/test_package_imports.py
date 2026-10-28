@@ -1,17 +1,18 @@
 import subprocess
 import sys
+import textwrap
 import tomllib
 from pathlib import Path
 
-from packaging.requirements import Requirement
-from packaging.utils import canonicalize_name
-from packaging.version import Version
-
+import pytest
 from app.adapters.runtime_client import ControlPlaneCommandSender
 from app.contracts.runtime_protocol import CommandEnvelope, Manifest, RuntimeReport
 from app.domain.enums import SessionStatus
 from app.domain.errors import UnknownConfigType
 from app.watchdog.adapters import ControlPlaneCommandSender as WatchdogCommandSender
+from packaging.requirements import Requirement
+from packaging.utils import canonicalize_name
+from packaging.version import Version
 
 BACKEND_ROOT = Path(__file__).resolve().parents[3]
 PYPROJECT = BACKEND_ROOT / "vue-dashboard/backend/pyproject.toml"
@@ -123,3 +124,62 @@ def test_lock_and_pyproject_agree_on_sink_versions():
             )
             checked += 1
     assert checked > 0, "no sink dependencies were checked"
+
+
+UNRELATED_WRITER_MODULES = (
+    "flask_migrate", "alembic", "mako", "pygments", "flask_smorest",
+    "influxdb_client", "pyedflib", "questdb", "pythonosc",
+)
+
+
+def _run_fresh(code):
+    result = subprocess.run(
+        [sys.executable, "-c", textwrap.dedent(code)],
+        cwd=BACKEND_ROOT, capture_output=True, text=True, timeout=60, check=False,
+    )
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+@pytest.mark.parametrize("startup", [
+    "import app",
+    "from app.output.managed_pvfs_sink import _pvfs_writer_target",
+    "from app.database import create_database_app; create_database_app('testing')",
+])
+def test_worker_startup_excludes_unrelated_dependencies(startup):
+    _run_fresh(f"""
+        import sys
+        {startup}
+        loaded = sorted(name for name in {UNRELATED_WRITER_MODULES!r} if name in sys.modules)
+        assert not loaded, f"Unrelated startup dependencies: {{loaded}}"
+    """)
+
+
+def test_sink_exports_resolve_only_requested_integrations():
+    _run_fresh("""
+        import sys
+        import Morelia.Stream.sink as sinks
+        from Morelia.Stream.sink import CSVSink, PvfsSink
+        from Morelia.Stream.sink.csv_sink import CSVSink as DirectCSV
+        from Morelia.Stream.sink.pvfs_sink import PvfsSink as DirectPVFS
+        assert CSVSink is DirectCSV is sinks.CSVSink
+        assert PvfsSink is DirectPVFS is sinks.PvfsSink
+        assert 'influxdb_client' not in sys.modules
+        assert 'pyedflib' not in sys.modules
+        from Morelia.Stream.sink import InfluxSink
+        from Morelia.Stream.sink.influx_sink import InfluxSink as DirectInflux
+        assert InfluxSink is DirectInflux is sinks.InfluxSink
+        assert 'influxdb_client' in sys.modules
+    """)
+
+
+def test_web_factory_retains_migration_commands():
+    _run_fresh("""
+        from app import create_app
+        from app.database import db
+        app = create_app('testing')
+        assert app.extensions['migrate'].db is db
+        result = app.test_cli_runner().invoke(args=['db', '--help'])
+        assert result.exit_code == 0, result.output
+        assert 'upgrade' in result.output
+        assert app.test_client().get('/health').status_code == 200
+    """)

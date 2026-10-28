@@ -5,10 +5,16 @@ one. Callers (the Flask dev server, pytest, a production WSGI server) each call
 ``create_app(...)`` to get an instance wired for their environment.
 """
 
+from __future__ import annotations
+
 import os
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from dotenv import load_dotenv
+
+if TYPE_CHECKING:
+    from flask import Flask
 
 # Every entrypoint (Flask app, `pinnacle` CLI, the runtime-host subprocess)
 # imports something under `app.*`, which runs this package's __init__ first —
@@ -29,15 +35,6 @@ from app.settings_file import default_settings_path, load_settings_file  # noqa:
 
 load_settings_file(default_settings_path(_BACKEND_ROOT), override=False)
 
-from flask import Flask  # noqa: E402 - must follow local config loads above
-from flask_smorest import Api  # noqa: E402
-
-from app.config import get_config  # noqa: E402
-from app.database import init_database  # noqa: E402
-from app.errors import register_error_handlers  # noqa: E402
-from app.logging_config import configure_logging  # noqa: E402
-from app.request_logging import register_request_logging  # noqa: E402
-
 
 def create_app(
     config_name: str | None = None,
@@ -54,6 +51,16 @@ def create_app(
     Returns:
         A fully configured Flask app with all blueprints registered.
     """
+    from flask import Flask
+    from flask_migrate import Migrate
+    from flask_smorest import Api
+
+    from app.config import get_config
+    from app.database import db, init_database
+    from app.errors import register_error_handlers
+    from app.logging_config import configure_logging
+    from app.request_logging import register_request_logging
+
     config = get_config(config_name)
     configure_logging(config)
     app = Flask(__name__)
@@ -70,6 +77,8 @@ def create_app(
     # profiles and caller overrides must be loaded first.
     # Source: https://flask-sqlalchemy.palletsprojects.com/en/stable/config/
     init_database(app)
+    # Only the web/CLI app needs migration commands; recording workers use SQLAlchemy directly.
+    Migrate(app, db, compare_type=True, render_as_batch=True)
 
     api = Api(app)
 
@@ -95,7 +104,8 @@ def create_app(
     # Live browser Plot data plane (packet 27): text/event-stream, so registered
     # directly on the app (off the JSON-centric OpenAPI spec), and paired with a
     # per-app bounded fan-out broker so each app instance owns isolated state.
-    from app.api.plot_stream import PlotBroker, blp as plot_stream_bp
+    from app.api.plot_stream import PlotBroker
+    from app.api.plot_stream import blp as plot_stream_bp
 
     app.extensions["plot_broker"] = PlotBroker()
     app.register_blueprint(plot_stream_bp)

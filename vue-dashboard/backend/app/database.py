@@ -6,7 +6,6 @@ from functools import partial
 from importlib import import_module
 
 from flask import Flask
-from flask_migrate import Migrate
 from flask_sqlalchemy import SQLAlchemy
 from sqlalchemy import event
 from sqlalchemy.orm import DeclarativeBase, scoped_session
@@ -45,9 +44,6 @@ class Base(DeclarativeBase):
 # binds it to each application with db.init_app().
 # Source: https://flask-sqlalchemy.palletsprojects.com/en/stable/quickstart/#initialize-the-extension
 db = SQLAlchemy(model_class=Base)
-# Flask-Migrate exposes Alembic through Flask's CLI and supports init_app().
-# Source: https://flask-migrate.readthedocs.io/en/latest/#command-reference
-migrate = Migrate(compare_type=True, render_as_batch=True)
 
 
 def ensure_models_registered() -> None:
@@ -81,7 +77,6 @@ def transaction() -> Iterator[scoped_session]:
 def init_database(app: Flask) -> None:
     """Initialize SQLAlchemy and install SQLite connection safety settings."""
     db.init_app(app)
-    migrate.init_app(app, db)
     ensure_models_registered()
 
     with app.app_context():
