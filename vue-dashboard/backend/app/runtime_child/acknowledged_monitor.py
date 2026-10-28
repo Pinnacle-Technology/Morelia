@@ -41,18 +41,51 @@ class AcknowledgedDataFlowMonitor(DataFlowMonitor):
             workers[stream_index] = None
         return result.get("worker_exited") is True or result.get("teardown_confirmed") is True
 
-    def _restart_one_stream_reserved(self, stream_index, join_timeout_sec):
+    def recover_sink_stream(self, stream_index, *, expected_worker, on_progress, cancelled):
+        """Restart the failed generation and report stages without holding up telemetry."""
+        while not cancelled.is_set():
+            with self.stream_lifecycle_guard(
+                stream_index, command="restart_stream", requested_by="automate", blocking=False,
+            ) as busy:
+                if busy is None:
+                    workers = self.flowgraph._workers
+                    current = workers[stream_index] if stream_index < len(workers) else None
+                    if current is not expected_worker:
+                        return {"ok": True, "superseded": True}
+                    result = self._restart_one_stream_reserved(
+                        stream_index, 15.0, on_progress=on_progress, cancelled=cancelled,
+                    )
+                    if result.get("ok") and not cancelled.is_set():
+                        self.set_lifecycle_state(
+                            stream_index, "running", requested_by="automate",
+                            command="restart_stream",
+                        )
+                    return result
+            cancelled.wait(.05)
+        return {"ok": False, "error": "Recovery cancelled"}
+
+    def _restart_one_stream_reserved(self, stream_index, join_timeout_sec, *,
+                                     on_progress=None, cancelled=None):
         """Restart an exited acquisition worker even when graceful cleanup was incomplete."""
+        def stage(name):
+            if cancelled is not None and cancelled.is_set():
+                raise RuntimeError("Recovery cancelled")
+            if on_progress is not None:
+                on_progress(name)
+
         with self._stream_lock(stream_index):
             self.dataflow_status = "restarting"
             try:
+                stage("stopping_stream")
                 stopped = self._stop_stream_unlocked(stream_index, join_timeout_sec)
                 if not self._retire_exited_worker(stream_index, stopped):
                     raise RuntimeError("Acquisition worker exit is unconfirmed; recovery needs attention")
+                stage("resetting_device")
                 reset = self.reset_stream_device(stream_index)
                 if not reset.get("ok"):
                     raise RuntimeError(f"Device reset failed: {reset.get('error', 'unknown error')}")
                 heartbeat = self._clear_stream_heartbeat_unlocked(stream_index)
+                stage("restarting_stream")
                 result = self._start_stream_unlocked(stream_index)
                 result["reset_result"] = reset
                 result["heartbeat_reset"] = heartbeat

@@ -352,6 +352,7 @@ class MoreliaRuntime:
         self._sink_outputs: dict[tuple[str, str], tuple[int, str]] = {}
         self._sink_seq: dict[tuple[str, str], int] = {}
         self._sink_recovery_attempted: set[str] = set()
+        self._sink_recovery_worker = None
         self._failed_output_ids: set[str] = set()
         self._source_error_queue: Any | None = None
         self._source_status_by_device: dict[str, dict[str, object]] = {}
@@ -552,6 +553,13 @@ class MoreliaRuntime:
 
     def stop(self) -> None:
         self.request_cancel()
+        recovery = getattr(self, "_sink_recovery_worker", None)
+        if recovery is not None:
+            try:
+                recovery.close(self._shutdown_timeout_sec)
+            except RuntimeError as exc:
+                self._cleanup_failed(str(exc))
+                raise
         if self._teardown_confirmed():
             return self.shutdown_result
         # Cancellation can arrive after stack construction, before preflight
@@ -1658,6 +1666,7 @@ class MoreliaRuntime:
     ) -> None:
         # Drain sink failures first; they attach on ``sinks``, not ``devices``.
         self._drain_sink_errors()
+        diagnostics = self._sink_recovery_diagnostics(diagnostics)
         self._on_report(
             RuntimeReport(
                 dataflow_id=self._manifest.dataflow_id,
@@ -1703,6 +1712,9 @@ class MoreliaRuntime:
                         byte_loss=max(previous.byte_loss, report.byte_loss),
                     )
                 self._sink_reports[identity] = report
+                recovery = getattr(self, "_sink_recovery_worker", None)
+                if recovery is not None and isinstance(output_id, str):
+                    recovery.supersede(report.source_id, report.sink_id, output_id)
             if event.get("state") == "terminal":
                 candidates = [
                     flow for flow in self._manifest.device_flows
@@ -1745,15 +1757,72 @@ class MoreliaRuntime:
             if device_id in self._sink_recovery_attempted or self._local_cancel.is_set():
                 continue
             self._sink_recovery_attempted.add(device_id)
-            try:
-                result = self._watchdog.stream_command(
-                    self._stream_by_device[device_id], command="restart_stream",
-                    requested_by="automate", blocking=True,
+            self._request_sink_recovery(device_id, failed_devices[device_id])
+
+    def _request_sink_recovery(self, device_id, failures):
+        """Schedule one failed device while the reporter continues publishing snapshots."""
+        from app.runtime_child.sink_recovery import SinkRecoveryWorker
+
+        if getattr(self, "_sink_recovery_worker", None) is None:
+            self._sink_recovery_worker = SinkRecoveryWorker(
+                self._local_cancel, len(self._stream_by_device),
+            )
+        watchdog = self._watchdog
+        stream_index = self._stream_by_device[device_id]
+        monitor = getattr(watchdog, "dataflow_monitor", None)
+        recover_sink = getattr(monitor, "recover_sink_stream", None)
+        workers = getattr(getattr(monitor, "flowgraph", None), "_workers", [])
+        expected_worker = workers[stream_index] if stream_index < len(workers) else None
+
+        def recover(progress):
+            self._check_cancelled()
+            if callable(recover_sink):
+                result = recover_sink(
+                    stream_index, expected_worker=expected_worker,
+                    on_progress=progress, cancelled=self._local_cancel,
                 )
-            except Exception as exc:
-                result = {"ok": False, "error": f"{type(exc).__name__}: {exc}"}
-            if not result.get("ok"):
-                _log.error("PVFS recovery requires attention", device_id=device_id, result=result)
+                if result.get("ok") and not result.get("superseded") and not self._local_cancel.is_set():
+                    watchdog._sync_stream_watcher_after_command(stream_index, "restart_stream", result)
+                return result
+            progress("restarting_stream")
+            return watchdog.stream_command(
+                stream_index, command="restart_stream", requested_by="automate", blocking=True,
+            )
+
+        self._sink_recovery_worker.request(
+            device_id, {sink_id: output_id for _, sink_id, output_id in failures}, recover,
+        )
+
+    def _sink_recovery_diagnostics(self, diagnostics):
+        """Attach recovery progress without refreshing cached acquisition evidence."""
+        worker = getattr(self, "_sink_recovery_worker", None)
+        if worker is None or not isinstance(diagnostics, dict):
+            return diagnostics
+        streams = []
+        for stream in diagnostics.get("streams", []):
+            device_id = stream.get("device_id")
+            sinks = [report for report in self._sink_reports.values()
+                     if report.source_id == device_id]
+            progress = worker.snapshot(
+                device_id,
+                healthy=(bool(sinks) and all(s.health is SinkHealth.HEALTHY for s in sinks)
+                         and stream.get("health") == StreamStatus.HEALTHY.value
+                         and (stream.get("heartbeat") or {}).get("status") == "fresh"),
+                source_recovering=str(stream.get("action", "")).startswith("recovery_"),
+            )
+            if progress is not None:
+                stage = progress["stage"]
+                stream = {**stream, "action": "none" if stage == "streaming" else "recovery_" + stage,
+                          "recovery": {**(stream.get("recovery") or {}), "progress": progress,
+                                       "policy": "automate",
+                                       "status": "succeeded" if stage == "streaming" else "pending"}}
+                if stage == "restart_failed":
+                    stream["action"] = "needs_action"
+                    stream["recovery"]["status"] = "failed"
+                    stream["failure"] = {**(stream.get("failure") or {}),
+                                         "last_error": progress["last_error"]}
+            streams.append(stream)
+        return {**diagnostics, "streams": streams}
 
     def _is_current_sink_event(self, event) -> bool:
         """Keep events from superseded PVFS outputs out of current health."""

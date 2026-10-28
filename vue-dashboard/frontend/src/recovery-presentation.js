@@ -4,6 +4,7 @@ const STEPS = {
   detected: ["Disruption detected", "The watchdog detected a stream disruption."],
   settling: ["Allowing the connection to settle", "The source is still being observed before a restart is attempted."],
   stopping_stream: ["Stopping the affected stream", "The old worker and its device connection must close before restarting."],
+  resetting_device: ["Resetting the device", "Preparing the device connection before starting a replacement worker."],
   checking_presence: ["Checking device presence", "Checking whether the device appears in the hardware inventory."],
   waiting_for_device: ["Waiting for the device", "The device was not found. Recovery can continue when it returns."],
   presence_check_failed: ["Presence check failed", "The hardware inventory check failed. Device presence is unknown."],

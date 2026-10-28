@@ -357,6 +357,7 @@ def test_terminal_sink_error_triggers_policy_even_without_heartbeat_failure(
     runtime._sink_recovery_attempted = set()
     runtime._failed_output_ids = set()
     runtime._local_cancel = threading.Event()
+    runtime._cancelled = lambda: False
     runtime._phase = RuntimePhase.RUNNING
     runtime._stream_by_device = {"device": 0, "other-device": 1}
     runtime._manifest = SimpleNamespace(
@@ -392,15 +393,25 @@ def test_terminal_sink_error_triggers_policy_even_without_heartbeat_failure(
         "state": "terminal",
         "output_id": "first",
     }
-    runtime._sink_error_queue.put(event)
-    runtime._drain_sink_errors()
-    runtime._sink_error_queue.put(event)
-    runtime._sink_error_queue.put({**event, "output_id": "failed-replacement"})
-    runtime._drain_sink_errors()
-    assert len(calls) == expected
-    if calls:
-        assert calls[0][0] == (0,)
-        assert calls[0][1]["command"] == "restart_stream"
+    try:
+        runtime._sink_error_queue.put(event)
+        runtime._drain_sink_errors()
+        if expected:
+            deadline = time.monotonic() + 2
+            while not calls and time.monotonic() < deadline:
+                time.sleep(.01)
+        runtime._sink_error_queue.put(event)
+        runtime._sink_error_queue.put({**event, "output_id": "failed-replacement"})
+        runtime._drain_sink_errors()
+        assert len(calls) == expected
+        if calls:
+            assert calls[0][0] == (0,)
+            assert calls[0][1]["command"] == "restart_stream"
+    finally:
+        runtime._local_cancel.set()
+        recovery = getattr(runtime, "_sink_recovery_worker", None)
+        if recovery is not None:
+            recovery.close(2)
 
 
 def test_reconstruction_requires_worker_exit_before_importing_devices():
