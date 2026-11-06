@@ -8,10 +8,24 @@ one. Callers (the Flask dev server, pytest, a production WSGI server) each call
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from dotenv import load_dotenv
+if (
+    sys.platform == "win32"
+    and sys.implementation.name == "cpython"
+    and sys.version_info[:3] == (3, 12, 14)
+):
+    import platform
+
+    # A timed-out WMI thread can close a recording handle. OSError selects platform's fallback.
+    def _skip_platform_wmi(*keys: str) -> None:
+        raise OSError("WMI platform lookup disabled on Windows CPython 3.12.14")
+
+    platform._wmi_query = _skip_platform_wmi
+
+from dotenv import load_dotenv  # noqa: E402
 
 if TYPE_CHECKING:
     from flask import Flask

@@ -8,9 +8,11 @@ the durable container.
 
 import hashlib
 import multiprocessing as mp
+import subprocess
 import sys
 import time
 from pathlib import Path
+from textwrap import dedent
 
 import numpy as np
 import pytest
@@ -24,6 +26,28 @@ from app.runtime_child.acknowledged_monitor import AcknowledgedDataFlowMonitor
 
 _CHANNELS = ["EEG1", "EEG2"]
 _RATE = 10
+
+
+@pytest.mark.skipif(
+    (sys.platform, sys.implementation.name, sys.version_info[:3])
+    != ("win32", "cpython", (3, 12, 14)),
+    reason="Windows CPython 3.12.14 WMI handle regression",
+)
+def test_worker_platform_lookup_avoids_native_wmi():
+    code = dedent("""\
+        import platform
+        import sys
+
+        def reject_wmi(event, args):
+            if event == "_wmi.exec_query":
+                raise AssertionError(args[0])
+
+        sys.addaudithook(reject_wmi)
+        import app
+        assert platform.system() == "Windows"
+        assert platform.machine()
+    """)
+    subprocess.run([sys.executable, "-c", code], check=True, timeout=30)
 
 
 @pytest.fixture
