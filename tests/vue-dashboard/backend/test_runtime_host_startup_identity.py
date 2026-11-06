@@ -107,6 +107,25 @@ def test_post_spawn_identity_update_is_retained_after_stop_intent(startup):
     assert owner.watchdog_pid == 12345
 
 
+@pytest.mark.parametrize("status", [SessionStatus.STARTING, SessionStatus.STOPPING])
+def test_session_stop_blocks_new_watchdog_before_owner_receives_intent(startup, status):
+    from app.services.operations import create_operation
+
+    driver, owner = startup
+    db.session.get(Session, owner.session_id).status = status
+    create_operation(
+        session_id=owner.session_id, dataflow_id=owner.dataflow_id,
+        command="stop", request_key="manual-stop", details={"requested_reason": "user_stop"},
+    )
+    driver._popen = lambda *args, **kwargs: pytest.fail("watchdog launched after Stop")
+
+    with pytest.raises(RuntimeError, match="persisted stop intent forbids watchdog spawn"):
+        driver._spawn_watchdog_process()
+
+    _assert_actual_host(owner)
+    assert owner.watchdog_id is None
+
+
 def test_cleanup_rejects_launcher_exit_when_host_identity_changes_during_probe(startup, monkeypatch):
     from app.control import supervisor as supervisor_module
     from app.runtime_host.process_evidence import ProcessEvidence, ProcessState

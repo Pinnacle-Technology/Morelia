@@ -124,6 +124,7 @@ def create_app(
         from app.services.reconciliation import (
             reconcile_startup_if_tables_exist,
             reconciliation_tables_ready,
+            restore_manual_stop_intents,
         )
 
         with app.app_context():
@@ -135,6 +136,7 @@ def create_app(
                         "uncertain": [],
                     }
                     return app
+                restore_manual_stop_intents()
                 sessions = SessionRepository().with_runtime_host_identity()
                 report = (
                     host_supervisor.reconcile(sessions, adopt_only=True)

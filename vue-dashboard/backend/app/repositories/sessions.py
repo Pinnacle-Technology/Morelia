@@ -3,6 +3,7 @@ from datetime import datetime
 
 from app.database import db, transaction
 from app.domain.enums import PolicyMode, SessionStatus
+from app.models.operation import Operation
 from app.models.session import Session
 
 
@@ -23,6 +24,18 @@ def published_session_clause():
         Session.creation_request_key.is_(None),
         Session.status != SessionStatus.PREPARING,
         Session.dataflow_id.isnot(None),
+    )
+
+
+def manual_stop_requested():
+    """Match operator intent, including a Stop joined to an autonomous shutdown."""
+    return db.exists().where(
+        Operation.session_id == Session.id,
+        Operation.command == "stop",
+        db.or_(
+            Operation.details["requested_reason"].as_string() == "user_stop",
+            Operation.details["manual_requested_at"].as_string().is_not(None),
+        ),
     )
 
 
@@ -295,17 +308,17 @@ class SessionRepository:
             db.select(Session).where(Session.dataflow_id == dataflow_id)
         ).first()
 
-    def mark_active_if_starting(self, dataflow_id: str) -> bool:
+    def mark_active_if_starting(self, dataflow_id: str, *, session_id: int | None = None) -> bool:
         """Promote STARTING only; late reports must not revive terminalizing runs."""
+        update = db.update(Session).where(
+            Session.dataflow_id == dataflow_id,
+            Session.status == SessionStatus.STARTING,
+            ~manual_stop_requested(),
+        )
+        if session_id is not None:
+            update = update.where(Session.id == session_id)
         with transaction():
-            result = db.session.execute(
-                db.update(Session)
-                .where(
-                    Session.dataflow_id == dataflow_id,
-                    Session.status == SessionStatus.STARTING,
-                )
-                .values(status=SessionStatus.ACTIVE)
-            )
+            result = db.session.execute(update.values(status=SessionStatus.ACTIVE))
         return result.rowcount == 1
 
     def with_dataflow_id(self) -> list[Session]:

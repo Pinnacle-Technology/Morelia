@@ -1,8 +1,14 @@
+import sqlite3
+from contextlib import closing
+
 import pytest
+from sqlalchemy import event
 
 from app import create_app
+from app.control.supervisor import HostSupervisor
 from app.database import db
 from app.domain.enums import (
+    OperationScope,
     OperationState,
     RuntimeOwnershipState,
     SessionStatus,
@@ -12,8 +18,10 @@ from app.models.operation import Operation
 from app.models.runtime_ownership import RuntimeOwnership
 from app.models.session import Session
 from app.repositories.runtime_ownership import RuntimeOwnershipRepository
+from app.services.event_ingest import ingest_report
 from app.services.operations import OperationConflict, create_operation, transition_operation
-from app.services.reconciliation import reconcile_startup
+from app.services.reconciliation import reconcile_startup, teardown_reconciliation_due
+from app.services.sessions import stop_managed
 
 
 def _app(database_url: str | None = None, **overrides):
@@ -130,6 +138,125 @@ def test_dispatched_start_succeeds_when_matching_runtime_is_running():
         assert session.command_in_flight is False
         assert ownership.state is RuntimeOwnershipState.ADOPTED
         assert ownership.adopted_at is not None
+
+
+def test_first_commit_with_accepted_stop_also_commits_stopping(tmp_path):
+    path = tmp_path / "first-stop.sqlite3"
+    app = _app(f"sqlite:///{path}")
+
+    class CrashAfterAcceptance(BaseException):
+        pass
+
+    with app.app_context(), closing(sqlite3.connect(path)) as observer:
+        _session(status=SessionStatus.ACTIVE)
+
+        def interrupt_after_durable_stop(_session):
+            if observer.execute("SELECT 1 FROM operations WHERE command = 'stop'").fetchone():
+                raise CrashAfterAcceptance
+
+        event.listen(db.session(), "after_commit", interrupt_after_durable_stop)
+        with pytest.raises(CrashAfterAcceptance):
+            stop_managed(1, supervisor=None)
+
+        assert observer.execute("SELECT status FROM sessions WHERE id = 1").fetchone() == ("STOPPING",)
+
+
+@pytest.mark.parametrize("cut", ["after_stop_operation", "after_stopping"])
+def test_restart_retains_accepted_stop_while_host_is_running(cut):
+    app = _app()
+    with app.app_context():
+        session = _session(status=SessionStatus.ACTIVE)
+        session.runtime_port = 8206
+        ownerships = RuntimeOwnershipRepository()
+        ownerships.create_starting(
+            runtime_id="rt-a", session_id=session.id, dataflow_id="df-rec",
+            manifest_hash="hash-a", token="token-a",
+        )
+        ownerships.mark_running("rt-a", pid=1234, port=8206)
+        if cut == "after_stopping":
+            _dispatch(_operation("start", manifest_hash="hash-a"))
+            session.status = SessionStatus.STOPPING
+        # Pre-upgrade Stop was committed separately from STOPPING and owner intent.
+        db.session.add(Operation(
+            operation_id="accepted-stop", request_key="stop:df-rec", command_id="accepted-stop",
+            session_id=session.id, dataflow_id="df-rec", runtime_id="rt-a",
+            scope=OperationScope.DATAFLOW, command="stop", state=OperationState.QUEUED,
+            details={"requested_reason": "user_stop"},
+        ))
+        db.session.commit()
+        db.session.remove()
+
+        def running_host(_port):
+            return {"runtime_id": "rt-a", "dataflow_id": "df-rec", "phase": "running",
+                    "manifest_hash": "hash-a"}
+
+        for _ in range(2):
+            reconcile_startup(status_probe=running_host)
+            db.session.remove()
+            session = db.session.get(Session, 1)
+            owner = ownerships.get("rt-a")
+            assert session.status is SessionStatus.STOPPING
+            assert teardown_reconciliation_due(session, owner)
+            assert owner.stopped_at is None
+            stop = db.session.scalars(db.select(Operation).where(Operation.command == "stop")).one()
+            assert stop.command_id == "accepted-stop"
+            assert stop.state is not OperationState.SUCCEEDED
+
+
+def test_adopt_only_restart_routes_previously_uncertain_user_stop_to_teardown(tmp_path, monkeypatch):
+    database_url = f"sqlite:///{tmp_path / 'adopt-stop.sqlite3'}"
+    app = _app(database_url)
+    with app.app_context():
+        session = _session(status=SessionStatus.ACTIVE)
+        session.runtime_port = 8206
+        ownerships = RuntimeOwnershipRepository()
+        ownerships.create_starting(
+            runtime_id="rt-a", session_id=session.id, dataflow_id="df-rec",
+            manifest_hash="hash-a", token="token-a",
+        )
+        ownerships.mark_running("rt-a", pid=1234, port=8206)
+        stop = _operation("stop", request_key="stop:df-rec", details={"requested_reason": "user_stop"})
+        stop.state = OperationState.UNCERTAIN
+        db.session.commit()
+
+    attempts = []
+    supervisor = HostSupervisor()
+    monkeypatch.setattr(supervisor, "reconcile_teardown", lambda session, owner: attempts.append(owner.runtime_id))
+    monkeypatch.setattr(supervisor, "_probe_status", lambda port: pytest.fail("attempted adoption after Stop"))
+    restarted = create_app("testing", config_overrides={
+        "SQLALCHEMY_DATABASE_URI": database_url,
+        "STARTUP_RECONCILIATION_ENABLED": True,
+        "STARTUP_RECONCILIATION_ADOPT_ONLY": True,
+        "HOST_SUPERVISOR": supervisor,
+    })
+
+    assert attempts == ["rt-a"]
+    with restarted.app_context():
+        assert db.session.get(Session, 1).status is SessionStatus.STOPPING
+
+
+@pytest.mark.parametrize("manual_stop", [True, False], ids=["accepted-manual-stop", "older-producer-only"])
+def test_late_running_report_respects_manual_stop_intent(manual_stop):
+    app = _app()
+    with app.app_context():
+        session = _session(status=SessionStatus.STARTING)
+        if manual_stop:
+            details = {"requested_reason": "user_stop"}
+        else:
+            receipt = {"stop_reason": "runtime_failure", "command_id": "previous-watchdog-stop",
+                       "requested_at": "2026-10-30T00:00:00+00:00"}
+            details = {**receipt, "historical_shutdown_results": {"previous-watchdog": receipt}}
+        _operation("stop", request_key="stop:df-rec", details=details)
+
+        ingest_report({
+            "dataflow_id": session.dataflow_id, "phase": "running", "comms": "current",
+            "devices": [{"device_id": "dev-a", "stream_status": "healthy"}], "sequence": 1,
+        })
+        db.session.refresh(session)
+        if manual_stop:
+            assert session.status in {SessionStatus.STARTING, SessionStatus.STOPPING}
+        else:
+            assert session.status is SessionStatus.ACTIVE
 
 
 def test_dispatched_start_becomes_uncertain_on_runtime_identity_mismatch():

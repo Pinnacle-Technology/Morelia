@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from uuid import uuid4
@@ -139,6 +140,7 @@ def create_operation(
     manifest_hash: str | None = None,
     runtime_id: str | None = None,
     details: dict | None = None,
+    commit: bool = True,
 ) -> Operation:
     """Create or return a durable operation after scoped conflict checks.
 
@@ -154,7 +156,7 @@ def create_operation(
         raise ValueError(f"command {command!r} must not include target_device_id")
 
     try:
-        with transaction():
+        with transaction() if commit else nullcontext():
             existing = _find_by_request_key(dataflow_id, request_key)
             if existing is not None:
                 _ensure_same_payload(

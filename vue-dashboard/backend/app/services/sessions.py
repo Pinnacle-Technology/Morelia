@@ -48,7 +48,7 @@ from app.models.runtime_ownership import RuntimeOwnership
 from app.models.session import Session
 from app.repositories.runtime_ownership import RuntimeOwnershipRepository
 from app.repositories.backend_events import BackendEventRepository
-from app.repositories.sessions import SessionRepository
+from app.repositories.sessions import SessionRepository, manual_stop_requested
 from app.services import (
     device_configs,
     device_templates,
@@ -740,6 +740,7 @@ def start_managed(
             reserved = db.session.execute(db.update(Session).where(
                 Session.id == session_id, Session.status.in_(_STARTABLE),
                 Session.command_in_flight.is_(False),
+                ~manual_stop_requested(),
             ).values(command_in_flight=True, command_id=operation.command_id,
                      dataflow_id=dataflow_id, watchdog_id=watchdog_id,
                      status=SessionStatus.STARTING))
@@ -857,6 +858,7 @@ def start_managed(
             # at the actual database write, not merely in this ORM snapshot.
             db.session.execute(db.update(Session).where(
                 Session.id == session_id,
+                ~manual_stop_requested(),
                 Session.status.not_in([SessionStatus.STOPPING, SessionStatus.COMPLETED,
                                        SessionStatus.CANCELLED]),
             ).values(status=rollback_status))
@@ -892,12 +894,6 @@ def start_managed(
             )
         raise
 
-    db.session.refresh(session)
-    with transaction():
-        session.dataflow_id = dataflow_id
-        session.watchdog_id = watchdog_id
-        if session.status in _STARTABLE:
-            session.status = SessionStatus.STARTING
     _clear_pending_start_identity(session)
     publish_command(envelope)
     transition_operation(operation.operation_id, OperationState.DISPATCHED)
@@ -923,35 +919,42 @@ def _clear_pending_start_identity(session: Session) -> None:
             delattr(session, name)
 
 
-def _stop_operation(session: Session, *, command_id=None, requested_at=None) -> Operation:
-    """One logical shutdown per dataflow, shared by manual and autonomous stops."""
-    existing = db.session.scalars(db.select(Operation).where(
+def _existing_stop_operation(session: Session) -> Operation | None:
+    return db.session.scalars(db.select(Operation).where(
         Operation.session_id == session.id, Operation.command == "stop"
-    ).order_by(Operation.id.asc())).first()
+    ).order_by(Operation.id.asc()).execution_options(populate_existing=True)).first()
+
+
+def _get_or_create_stop_operation(session: Session, *, command_id=None, requested_at=None) -> Operation:
+    """Join the logical shutdown in the caller's transaction."""
+    existing = _existing_stop_operation(session)
     if existing is not None:
         return existing
     dataflow_id = session.dataflow_id or f"unstarted-{session.id}"
+    operation = create_operation(
+        session_id=session.id, dataflow_id=dataflow_id, command="stop",
+        request_key=f"stop:{dataflow_id}", command_id=command_id,
+        runtime_id=_active_runtime_id(dataflow_id),
+        watchdog_id=_active_watchdog_id(dataflow_id),
+        details={"requested_reason": "user_stop"} if command_id is None else {},
+        commit=False,
+    )
+    if requested_at is not None:
+        operation.queued_at = requested_at
+    return operation
+
+
+def _stop_operation(session: Session, *, command_id=None, requested_at=None) -> Operation:
     try:
-        operation = create_operation(
-            session_id=session.id, dataflow_id=dataflow_id, command="stop",
-            request_key=f"stop:{dataflow_id}", command_id=command_id,
-            runtime_id=_active_runtime_id(dataflow_id),
-            watchdog_id=_active_watchdog_id(dataflow_id),
-            details={"requested_reason": "user_stop"} if command_id is None else {},
-        )
+        with transaction():
+            return _get_or_create_stop_operation(session, command_id=command_id, requested_at=requested_at)
     except OperationConflict:
         # Simultaneous user/expiry requests may both observe no operation.
         # The unique key elects one; all losing requests join that shutdown.
-        operation = db.session.scalars(db.select(Operation).where(
-            Operation.session_id == session.id, Operation.command == "stop"
-        ).order_by(Operation.id.asc())).first()
+        operation = _existing_stop_operation(session)
         if operation is None:
             raise
         return operation
-    if requested_at is not None:
-        with transaction():
-            operation.queued_at = requested_at
-    return operation
 
 
 def apply_shutdown_result(
@@ -1332,48 +1335,52 @@ def reconcile_terminal_run(session_id: int, event, supervisor=None) -> Session:
     return session
 
 
+def accept_manual_stop(session: Session) -> Operation | None:
+    """Commit the manual request and its session state before contacting the runtime."""
+    with transaction():
+        # Take the write lock before deciding whether Start already reserved the run.
+        db.session.execute(db.update(Session).where(Session.id == session.id)
+                           .values(command_in_flight=Session.command_in_flight))
+        db.session.refresh(session)
+        if session.status in {SessionStatus.COMPLETED, SessionStatus.CANCELLED}:
+            return None
+        operation = _get_or_create_stop_operation(session)
+        details = dict(operation.details or {})
+        requested_at = datetime.now(UTC)
+        if details.get("requested_reason") == "user_stop" and operation.queued_at:
+            requested_at = operation.queued_at
+            if requested_at.tzinfo is None:
+                requested_at = requested_at.replace(tzinfo=UTC)
+        details.setdefault("requested_reason", "user_stop")
+        details.setdefault("manual_requested_at", requested_at.isoformat())
+        if (session.status in _STARTABLE and not session.command_in_flight
+                and session.dataflow_id is None):
+            session.status = SessionStatus.COMPLETED
+            session.scheduled_for = None
+            session.schedule_claim_token = None
+            session.schedule_claim_expires_at = None
+            session.cancelled_at = requested_at
+            session.cancellation_details = {
+                "reason": "user_stop", "requested_at": details["manual_requested_at"],
+            }
+            operation.state = OperationState.SUCCEEDED
+            operation.finished_at = datetime.now(UTC)
+            details.update({"stop_reason": "user_stop", "requested_at": details["manual_requested_at"],
+                "before_scheduled_start": bool(session.schedule), "teardown_confirmed": True,
+                "output_integrity_confirmed": True, "non_launch_confirmed": True})
+        else:
+            session.status = SessionStatus.STOPPING
+        operation.details = details
+    return operation
+
+
 def stop_managed(session_id: int, supervisor, *, force: bool = False) -> Session:
     """Cancel at any lifecycle stage; join a previously accepted shutdown."""
     session = get(session_id)
-    if session.status in {SessionStatus.COMPLETED, SessionStatus.CANCELLED}:
+    operation = accept_manual_stop(session)
+    if operation is None or session.status in {SessionStatus.COMPLETED, SessionStatus.CANCELLED}:
         return session
-    operation = _stop_operation(session)
     now = datetime.now(UTC)
-    # Atomically win against schedule/start reservation. If dispatch already
-    # owns the row, persist cancellation below and let its launch observe it.
-    with transaction():
-        result = db.session.execute(db.update(Session).where(
-            Session.id == session_id,
-            Session.status.in_((SessionStatus.PREPARING, SessionStatus.SCHEDULED)),
-            Session.command_in_flight.is_(False),
-            Session.dataflow_id.is_(None),
-        ).values(status=SessionStatus.COMPLETED, scheduled_for=None,
-                 schedule_claim_token=None, schedule_claim_expires_at=None,
-                 cancelled_at=now,
-                 cancellation_details={"reason": "user_stop", "requested_at": now.isoformat()}))
-        if result.rowcount:
-            operation.state = OperationState.SUCCEEDED
-            operation.finished_at = now
-            operation.details = {"stop_reason": "user_stop", "requested_at": now.isoformat(),
-                "before_scheduled_start": bool(session.schedule), "teardown_confirmed": True,
-                "output_integrity_confirmed": True, "non_launch_confirmed": True}
-            return session
-    with transaction():
-        db.session.execute(db.update(Session).where(
-            Session.id == session_id,
-            Session.status.not_in([SessionStatus.COMPLETED, SessionStatus.CANCELLED]),
-        ).values(status=SessionStatus.STOPPING))
-        details = dict(operation.details or {})
-        details.setdefault("requested_reason", "user_stop")
-        details.setdefault("manual_requested_at", now.isoformat())
-        db.session.execute(db.update(Operation).where(
-            Operation.id == operation.id,
-            Operation.details["stop_finished_report_id"].as_string().is_(None),
-        ).values(details=details).execution_options(synchronize_session=False))
-    db.session.refresh(operation)
-    db.session.refresh(session)
-    if session.status in {SessionStatus.COMPLETED, SessionStatus.CANCELLED}:
-        return session
     dataflow_id = session.dataflow_id or f"unstarted-{session.id}"
     ownership = _runtimes.unresolved_for_dataflow(dataflow_id)
     if ownership is None:

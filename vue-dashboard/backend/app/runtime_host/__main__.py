@@ -102,9 +102,11 @@ def _build_driver(
 
     def persist_watchdog_identity(watchdog_id: str, outbox_path: str, **identity) -> None:
         from app.database import create_database_app, db, transaction
+        from app.domain.enums import RuntimeOwnershipState, SessionStatus
         from app.models.runtime_ownership import RuntimeOwnership
+        from app.models.session import Session
         from app.repositories.runtime_ownership import RuntimeOwnershipRepository
-        from app.domain.enums import RuntimeOwnershipState
+        from app.repositories.sessions import manual_stop_requested
         from app.runtime_host.process_evidence import record_process_identity
         overrides = {"SQLALCHEMY_DATABASE_URI": os.environ["DATABASE_URL"]} if os.environ.get("DATABASE_URL") else None
         with create_database_app(config_overrides=overrides).app_context():
@@ -131,9 +133,19 @@ def _build_driver(
                     for value in ((owner.details or {}).get("pending_stop_request"),
                                   (owner.details or {}).get("stop_intent"))
                 )
-                blocked = not identity and (has_stop_intent or owner.state in (
-                    RuntimeOwnershipState.STOPPING, RuntimeOwnershipState.STOPPED,
-                ))
+                stopping_session = db.select(Session.id).where(
+                    Session.id == owner.session_id,
+                    db.or_(
+                        Session.status.in_((SessionStatus.STOPPING, SessionStatus.COMPLETED,
+                                            SessionStatus.CANCELLED)),
+                        manual_stop_requested(),
+                    ),
+                )
+                blocked = not identity and (
+                    has_stop_intent
+                    or owner.state in (RuntimeOwnershipState.STOPPING, RuntimeOwnershipState.STOPPED)
+                    or db.session.scalar(stopping_session) is not None
+                )
                 if not blocked:
                     repository.set_watchdog(
                         runtime_id, watchdog_id=watchdog_id, outbox_path=outbox_path, **identity,

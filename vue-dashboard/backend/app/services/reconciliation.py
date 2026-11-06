@@ -26,6 +26,7 @@ from app.repositories.runtime_ownership import (
     UNRESOLVED_RUNTIME_STATES,
     RuntimeOwnershipRepository,
 )
+from app.repositories.sessions import SessionRepository, manual_stop_requested
 from app.runtime_host.process_evidence import ProcessState, probe_process
 from app.services import device_configs
 from app.services.operations import ACTIVE_STATES, transition_operation
@@ -73,6 +74,7 @@ def reconcile_startup(
     probe = status_probe or _probe_status
     from app.services.sessions import reconcile_completed_stop_operations
 
+    restore_manual_stop_intents()
     repaired_stops = reconcile_completed_stop_operations()
     summary = _reconcile_managed_teardown(
         ReconciliationSummary(succeeded_operations=repaired_stops), supervisor=supervisor,
@@ -150,6 +152,19 @@ def _active_operations() -> list[Operation]:
     ).all()
 
 
+def restore_manual_stop_intents() -> None:
+    """Repair sessions whose Stop was committed separately by an older backend."""
+    from app.services.sessions import accept_manual_stop
+
+    interrupted = db.session.scalars(db.select(Session).where(
+        Session.status.in_((SessionStatus.PREPARING, SessionStatus.SCHEDULED,
+                            SessionStatus.STARTING, SessionStatus.ACTIVE)),
+        manual_stop_requested(),
+    )).all()
+    for session in interrupted:
+        accept_manual_stop(session)
+
+
 def teardown_reconciliation_due(session: Session, ownership: RuntimeOwnership) -> bool:
     """Select cleanup without cancelling a host still establishing its port."""
     intent = ownership.details or {}
@@ -175,7 +190,6 @@ def _reconcile_managed_teardown(summary: ReconciliationSummary, *, supervisor=No
     Missing endpoints and absent active owners never authorize claim release.
     This also includes managed runs with no claims and no remembered host port.
     """
-    from app.repositories.sessions import SessionRepository
     from app.services import sessions
 
     ownerships = RuntimeOwnershipRepository()
@@ -348,8 +362,9 @@ def _reconcile_start_operation(
         and evidence.status is not None
         and evidence.status.get("phase") == "running"
     ):
+        SessionRepository().mark_active_if_starting(operation.dataflow_id, session_id=operation.session_id)
         _finish_operation(operation, OperationState.SUCCEEDED)
-        _release_session_lock(operation, status=SessionStatus.ACTIVE)
+        _release_session_lock(operation)
         return _inc(summary, succeeded_operations=1)
 
     error_code = (
@@ -454,7 +469,6 @@ def _finish_operation(
 def _release_session_lock(
     operation: Operation,
     *,
-    status: SessionStatus | None = None,
     release_device_configs: bool = False,
 ) -> None:
     with transaction():
@@ -462,8 +476,6 @@ def _release_session_lock(
         if session is None:
             return
         session.command_in_flight = False
-        if status is not None:
-            session.status = status
         flows = list(session.device_flows or []) if release_device_configs else []
 
     for flow in flows:
