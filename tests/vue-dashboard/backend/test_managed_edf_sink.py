@@ -9,12 +9,15 @@ Plus SINK-05 create-once safety, get_dict continuation reconstruction, pod-deriv
 channels, and the deferred-open sink_factory wiring.
 """
 
+from pathlib import Path
+
 import numpy as np
 import pytest
 from pyedflib import EdfReader
 
 from app.models.output_file import OutputFile
 from app.output.managed_edf_sink import ManagedEdfSink, ManagedEdfSinkError
+from app.output.managed_file import ComponentAllocationError
 
 _DF = "dataflow-edf-001"
 _CH = ["EEG1", "EEG2"]
@@ -334,6 +337,194 @@ def test_reconstruction_unknown_output_id_raises(tmp_path, app):
             sample_rate=_RATE,
             output_id="00000000-0000-0000-0000-000000000000",
         ).open()
+
+
+@pytest.mark.parametrize("successor_state", ["closed", "live", "missing", "reserved"])
+def test_stale_recovery_preserves_successor(tmp_path, app, successor_state):
+    """Replaying a predecessor must preserve its successor and database history."""
+    from app.database import db
+    from app.output import managed_file
+
+    path = tmp_path / "retry.edf"
+    with app.app_context():
+        original = ManagedEdfSink(path=path, dataflow_id=_DF, channels=_CH, sample_rate=_RATE)
+        with original:
+            for i in range(_RATE):
+                original.write_frame([i, i])
+            descriptor = original.get_dict()
+        logical = original.record.logical_sink_id
+        successor = None
+        if successor_state == "reserved":
+            reservation = managed_file.allocate_continuation(
+                original.record, require_new_file=True,
+            )
+            successor_path = Path(reservation.record.path)
+            # A worker died after reservation, before the native writer opened.
+            reservation._handle.close()
+        else:
+            successor = ManagedEdfSink(**descriptor).open()
+            successor_path = Path(successor.record.path)
+            for i in range(_RATE):
+                successor.write_frame([100 + i, 200 + i])
+            if successor_state != "live":
+                successor.close()
+            if successor_state == "missing":
+                successor_path.unlink()
+
+        def snapshot():
+            db.session.expire_all()
+            return [
+                {column.name: getattr(row, column.name) for column in OutputFile.__table__.columns}
+                for row in _rows(logical)
+            ]
+
+        def file_snapshot():
+            # Windows prevents reading the live native writer's file until close.
+            return {
+                p: None if successor_state == "live" and p == successor_path else p.read_bytes()
+                for p in tmp_path.glob("*.edf")
+            }
+
+        records_before = snapshot()
+        files_before = file_snapshot()
+        retry = ManagedEdfSink(**descriptor)
+        rejection = None
+        try:
+            try:
+                retry.open()
+            except ComponentAllocationError as exc:
+                rejection = exc
+            finally:
+                retry.close()
+            assert file_snapshot() == files_before
+            assert snapshot() == records_before
+            assert rejection is not None, "a duplicate request must not acquire another writer"
+        finally:
+            if successor is not None:
+                successor.close()
+
+    if successor_state in ("closed", "live"):
+        with EdfReader(str(successor_path)) as reader:
+            np.testing.assert_allclose(reader.readSignal(0), np.arange(100, 100 + _RATE), atol=0.1)
+            np.testing.assert_allclose(reader.readSignal(1), np.arange(200, 200 + _RATE), atol=0.1)
+
+
+def test_concurrent_edf_recovery_has_one_writer(tmp_path, app):
+    """Two workers recovering the same segment must not share its successor."""
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    from sqlalchemy import event
+
+    path = tmp_path / "concurrent.edf"
+    with app.app_context():
+        original = ManagedEdfSink(path=path, dataflow_id=_DF, channels=_CH, sample_rate=_RATE)
+        with original:
+            original.write_frame([1, 2])
+            descriptor = original.get_dict()
+        original_bytes = path.read_bytes()
+        logical = original.record.logical_sink_id
+
+    ready = Barrier(2)
+
+    def synchronize_insert(mapper, connection, target):
+        if target.segment_index == 1:
+            # Both workers have passed allocation checks before either inserts.
+            ready.wait(timeout=10)
+
+    def recover(value):
+        with app.app_context():
+            sink = ManagedEdfSink(**descriptor)
+            try:
+                with sink:
+                    for _ in range(_RATE):
+                        sink.write_frame([value, value])
+                return value
+            except ComponentAllocationError:
+                return None
+            finally:
+                sink.close()
+
+    event.listen(OutputFile, "before_insert", synchronize_insert)
+    try:
+        with ThreadPoolExecutor(max_workers=2) as workers:
+            outcomes = list(workers.map(recover, [100, 200]))
+    finally:
+        event.remove(OutputFile, "before_insert", synchronize_insert)
+    winners = [value for value in outcomes if value is not None]
+    assert len(winners) == 1
+    assert path.read_bytes() == original_bytes
+    with app.app_context():
+        rows = _rows(logical)
+        assert [row.segment_index for row in rows] == [0, 1]
+        assert rows[1].previous_output_id == rows[0].output_id
+        successor_path = rows[1].path
+    with EdfReader(successor_path) as reader:
+        np.testing.assert_allclose(reader.readSignal(0), np.full(_RATE, winners[0]), atol=0.1)
+
+
+def test_edf_writer_refuses_nonempty_reservation(tmp_path, app):
+    """Unexpected bytes in a reserved path must survive the native-open boundary."""
+    from app.domain.enums import SinkType
+    from app.output import managed_file
+
+    path = tmp_path / "reserved.edf"
+    with app.app_context():
+        managed = managed_file.create(path, dataflow_id=_DF, sink_type=SinkType.EDF,
+                                      require_new_file=True)
+        managed._handle.write(b"recording owned by another writer")
+        managed._handle.flush()
+        sink = ManagedEdfSink(path=path, dataflow_id=_DF, channels=_CH, sample_rate=_RATE)
+        with pytest.raises(ComponentAllocationError, match="not empty"):
+            sink._start_segment(managed)
+        assert managed._handle.closed
+        assert sink._writer is None
+        assert path.read_bytes() == b"recording owned by another writer"
+
+
+def test_recovery_from_latest_descriptor_preserves_all_previous_segments(tmp_path, app):
+    path = tmp_path / "latest.edf"
+    with app.app_context():
+        sink = ManagedEdfSink(path=path, dataflow_id=_DF, channels=_CH, sample_rate=_RATE)
+        prior_files = {}
+        for index in range(3):
+            with sink:
+                assert sink.open() is sink
+                for _ in range(_RATE):
+                    sink.write_frame([index, index])
+                descriptor = sink.get_dict()
+            for previous_path, contents in prior_files.items():
+                assert previous_path.read_bytes() == contents
+            segment_path = Path(sink.record.path)
+            prior_files[segment_path] = segment_path.read_bytes()
+            assert sink.record.segment_index == index
+            sink = ManagedEdfSink(**descriptor)
+
+
+def test_rejected_recovery_releases_worker_database_context(tmp_path, app, monkeypatch):
+    from flask import has_app_context
+
+    from app.output import managed_edf_sink
+
+    with app.app_context():
+        original = ManagedEdfSink(path=tmp_path / "context.edf", dataflow_id=_DF,
+                                  channels=_CH, sample_rate=_RATE)
+        with original:
+            original.write_frame([1, 2])
+            descriptor = original.get_dict()
+        with ManagedEdfSink(**descriptor) as successor:
+            successor.write_frame([3, 4])
+
+    monkeypatch.setattr(managed_edf_sink, "create_database_app", lambda: app)
+    retry = ManagedEdfSink(**descriptor)
+    assert not has_app_context()
+    try:
+        with pytest.raises(ComponentAllocationError):
+            retry.open()
+        assert not has_app_context()
+        assert retry._database_context is None
+    finally:
+        retry.close()
 
 
 # ---------------------------------------------------------------------------

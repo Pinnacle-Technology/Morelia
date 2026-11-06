@@ -152,51 +152,53 @@ class ManagedEdfSink:
         return self._record
 
     def open(self) -> ManagedEdfSink:
-        """Open the live EDF writer. Worker-side, idempotent.
+        """Open a fresh EDF segment, rejecting recovery from a superseded segment.
 
-        First construction (no ``output_id``) mints component 0 at the configured
-        path. Reconstruction (``output_id`` present) never reopens the closed
-        segment — it allocates a linked continuation from it, honoring SINK-05.
+        Repeated calls on this live sink return it unchanged. Reconstructing from
+        an output ID allocates its successor only if no successor exists yet.
         """
         if self._opened:
             return self
         if self._closed:
             raise ManagedEdfSinkError("cannot reopen a closed ManagedEdfSink")
 
-        self._database_context = _ensure_database_context()
-        self._resolve_channels_and_rate()
+        try:
+            self._database_context = _ensure_database_context()
+            self._resolve_channels_and_rate()
 
-        if self._output_id is None:
-            managed = managed_file.create(
-                self._base_path,
-                dataflow_id=self._dataflow_id,
-                sink_type=SinkType.EDF,
-                session_id=self._session_id,
-                device_id=self._device_id,
-                sink_id=self._sink_id,
-                schema_hash=self._schema_hash,
-                logical_sink_id=self._logical_sink_id,
-                segment_index=self._segment_index,
-                previous_output_id=self._previous_output_id,
-            )
-            self._start_segment(managed)
-        else:
-            previous = db.session.scalars(
-                db.select(OutputFile).where(OutputFile.output_id == self._output_id)
-            ).first()
-            if previous is None:
-                self._release_database_context()
-                raise ManagedEdfSinkError(
-                    f"no output_files row for output_id={self._output_id!r}"
+            if self._output_id is None:
+                managed = managed_file.create(
+                    self._base_path,
+                    dataflow_id=self._dataflow_id,
+                    sink_type=SinkType.EDF,
+                    session_id=self._session_id,
+                    device_id=self._device_id,
+                    sink_id=self._sink_id,
+                    schema_hash=self._schema_hash,
+                    logical_sink_id=self._logical_sink_id,
+                    segment_index=self._segment_index,
+                    previous_output_id=self._previous_output_id,
+                    require_new_file=True,
                 )
-            # Never reopen a closed EDF segment (SINK-05) — continue it.
-            managed = managed_file.allocate_continuation(
-                previous, termination_reason="recovery", schema_hash=self._schema_hash
-            )
+            else:
+                previous = db.session.scalars(
+                    db.select(OutputFile).where(OutputFile.output_id == self._output_id)
+                ).first()
+                if previous is None:
+                    raise ManagedEdfSinkError(
+                        f"no output_files row for output_id={self._output_id!r}"
+                    )
+                # An existing successor belongs to another recovery attempt.
+                managed = managed_file.allocate_continuation(
+                    previous, termination_reason="recovery", schema_hash=self._schema_hash,
+                    require_new_file=True,
+                )
             self._start_segment(managed)
-
-        self._opened = True
-        return self
+            self._opened = True
+            return self
+        except BaseException:
+            self._release_database_context()
+            raise
 
     def recover(self, *, termination_reason: str = "recovery") -> ManagedEdfSink:
         """Interruption handler: close component N, continue in linked component N+1.
@@ -216,7 +218,8 @@ class ManagedEdfSink:
             termination_reason=termination_reason, acquisition_state="interrupted"
         )
         managed = managed_file.allocate_continuation(
-            self._record, termination_reason=termination_reason, schema_hash=self._schema_hash
+            self._record, termination_reason=termination_reason, schema_hash=self._schema_hash,
+            require_new_file=True,
         )
         self._start_segment(managed)
         return self
@@ -323,16 +326,9 @@ class ManagedEdfSink:
         return max(1, int(self._sample_rate))
 
     def _start_segment(self, managed: ManagedOutputFile) -> None:
-        """Adopt an allocated component: own its path with a fresh ``EdfWriter``.
-
-        ``managed`` arrives holding the exclusive ``open(path, "xb")`` claim that
-        reserved the path (and refused a foreign file). EDF writing is owned by
-        ``EdfWriter``, which must open the path itself, so the raw placeholder
-        handle is dropped WITHOUT marking the row closed, then the writer opens
-        the now-ours, empty file.
-        """
-        self._record = managed.record
+        """Open the native writer only for this attempt's fresh, empty reservation."""
         _release_placeholder(managed)
+        self._record = managed.record
         self._writer = self._make_writer(self._record.path)
         self._write_headers()
         self._buffer = [[] for _ in self._channels]
@@ -452,17 +448,11 @@ class ManagedEdfSink:
 
 
 def _release_placeholder(managed: ManagedOutputFile) -> None:
-    """Drop the exclusive ``"xb"`` placeholder handle without closing the row.
-
-    ``managed_file.create``/``allocate_continuation`` open the path with
-    ``open(path, "xb")`` purely to claim it atomically (and prove it is not a
-    foreign file). EDF bytes are written by ``EdfWriter``, which opens the path
-    itself, so the raw handle is released here; the ``output_files`` row stays
-    ``open`` and is transitioned to ``closed`` only by :meth:`_finalize_segment`.
-    """
-    handle = getattr(managed, "_handle", None)
-    if handle is not None and not handle.closed:
-        handle.close()
+    """Validate the empty reservation before allowing EDF's destructive open."""
+    try:
+        managed.release_file_placeholder()
+    finally:
+        managed._handle.close()
 
 
 def _channels_for_pod(pod: object) -> tuple[str, ...]:
