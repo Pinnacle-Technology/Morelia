@@ -555,6 +555,58 @@ def test_flush_preserves_order_stopping_at_first_non_delivered_report(tmp_path):
     assert pending_ids == ["wd-1:1", "wd-1:2"]
 
 
+@pytest.mark.parametrize("first_status", [202, 503])
+def test_flush_decodes_one_small_batch_and_preserves_backlog(tmp_path, monkeypatch, first_status):
+    from app.watchdog_process import outbox as outbox_module
+
+    attempted = []
+    status = first_status
+
+    def transport(envelope, headers):
+        attempted.append(envelope["report_id"])
+        return status, {}
+
+    process, outbox = _process(tmp_path, transport=transport)
+    with outbox:
+        ids = [f"wd-1:{sequence}" for sequence in range(33)]
+        for sequence in range(33):
+            outbox.enqueue(process.to_envelope(_report(process.manifest, sequence=sequence)))
+
+        decoded = []
+        original_decode = outbox_module._row_to_report
+
+        def observe_decode(row):
+            report = original_decode(row)
+            decoded.append(report.envelope.report_id)
+            return report
+
+        monkeypatch.setattr(outbox_module, "_row_to_report", observe_decode)
+        process.flush()
+
+        assert decoded == ids[:16]
+        delivered = 16 if first_status == 202 else 0
+        assert attempted == (ids[:16] if first_status == 202 else ids[:1])
+        assert outbox.count_pending() == 33 - delivered
+        assert process.stopped is False
+
+        status = 202
+        while delivered < len(ids):
+            decoded.clear()
+            attempted.clear()
+            process.flush()
+            expected = ids[delivered:delivered + 16]
+            assert decoded == expected
+            assert attempted == expected
+            delivered += len(expected)
+            assert outbox.count_pending() == 33 - delivered
+
+        attempted.clear()
+        decoded.clear()
+        process.flush()
+        assert attempted == []
+        assert decoded == []
+
+
 # ── Acceptance criterion 3: a stale/unauthorized ingest response stops the ───
 # ── watchdog process — EXCEPT a 409 before the first acceptance, which is ────
 # ── the identity-registration race and must be retried, not fatal ────────────

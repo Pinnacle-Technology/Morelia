@@ -60,6 +60,7 @@ DriverFactory = Callable[..., "MoreliaRuntime"]
 # was superseded before its first acceptance must still exit rather than
 # hold hardware (COM ports) forever.
 STALE_GRACE_ATTEMPTS = 20
+TELEMETRY_FLUSH_BATCH_SIZE = 16
 
 
 def _utc(value):
@@ -422,16 +423,15 @@ class WatchdogProcess:
         )
 
     def flush(self) -> None:
-        """Deliver pending outbox rows in order; stop at the first non-delivered one.
+        """Deliver one small batch of saved reports without loading the full backlog.
 
-        Mirrors ``DataflowRuntimeHost._flush_ring``'s "stop at first failure"
-        rule so per-dataflow ordering is preserved: a report never reaches
-        the control plane ahead of one enqueued before it. A fatal outcome
-        additionally stops this whole watchdog process (see ``_handle_fatal``).
+        Stop at the first failed delivery to preserve report order. Remaining
+        reports stay on disk for a later flush. A fatal response stops this
+        watchdog process.
         """
         if self._stopped:
             return
-        for row in self._outbox.pending():
+        for row in self._outbox.pending(limit=TELEMETRY_FLUSH_BATCH_SIZE):
             result = self._client.send(row.envelope)
             if result.outcome is DeliveryOutcome.DELIVERED:
                 self._delivered_once = True
