@@ -238,15 +238,25 @@ const sourceTemplateRunnable = computed(() =>
   canRunTemplate(sourceTemplate.value),
 );
 const sourceTemplateGuidance = computed(() => {
-  if (!detail.value) return detailError.value || "Loading the experiment…";
-  if (!sourceTemplateId.value) return "This run has no recorded source template.";
+  if (!sourceTemplateId.value) {
+    return "This legacy run has no source template identity. Its stored provenance remains available, but another run cannot be launched from it.";
+  }
+  if (sourceTemplateState.value === "loading") {
+    return "Checking the source template's current registry state…";
+  }
   if (sourceTemplateState.value === "unavailable") {
-    return sourceTemplateError.value || "The source template could not be loaded.";
+    return sourceTemplateError.value || "The source template could not be resolved. Restore or reconcile it before starting another run.";
   }
   if (sourceTemplateState.value === "live") {
-    return templateStateHint(sourceTemplate.value) || "This template revision is unavailable for new runs.";
+    if (canRunTemplate(sourceTemplate.value)) {
+      if (lifecycle.value !== "Completed") {
+        return "This session uses the frozen revision below. The current source revision is ACTIVE; another run becomes available after this session completes.";
+      }
+      return "The source revision is currently ACTIVE. Starting again creates a new child run and leaves this run unchanged.";
+    }
+    return templateStateHint(sourceTemplate.value) || "The source revision is not runnable in its current state.";
   }
-  return "Checking the source template…";
+  return "Current source state has not been checked.";
 });
 
 // The runtime has gone quiet: everything derived from the newest report is
@@ -653,7 +663,7 @@ async function resolveSourceTemplate({ force = false } = {}) {
     resolvedSourceTemplateId = null;
     return;
   }
-  if (!force && resolvedSourceTemplateId === templateId && ["live", "loading"].includes(sourceTemplateState.value)) return;
+  if (!force && resolvedSourceTemplateId === templateId && sourceTemplateState.value !== "idle") return;
 
   const request = ++sourceTemplateRequest;
   resolvedSourceTemplateId = templateId;
@@ -691,13 +701,13 @@ async function resolveSourceDeviceTemplates({ force = false } = {}) {
   }
 }
 
-async function openNewSessionDialog() {
+async function startAnotherRun() {
   // Revalidate at the click boundary as well as on page load. Unit 14 repeats
   // this check before create, but a stale button must not navigate there after
   // the source changes state in another process.
   await resolveSourceTemplate({ force: true });
   if (sourceTemplateRunnable.value) {
-    emit("start-another-run", sourceTemplate.value.templateId, sourceTemplate.value);
+    emit("start-another-run", sourceTemplate.value.templateId);
   }
 }
 
@@ -839,11 +849,9 @@ onMounted(() => {
   eventStream.start();
   // Recording completion can continue after acquisition ends.
   pollTimer = setInterval(() => {
-    if ((!detail.value && detailState.value === "unavailable") || isRunningLifecycle(lifecycle.value) || ["Scheduled", "Unknown"].includes(lifecycle.value)
+    if (isRunningLifecycle(lifecycle.value) || ["Scheduled", "Unknown"].includes(lifecycle.value)
       || shouldObserveCompletion({ completion: detail.value?.completion })) {
       refreshDetail({ silent: true });
-    } else if (lifecycle.value === "Completed" && sourceTemplateState.value === "unavailable") {
-      resolveSourceTemplate();
     }
   }, DETAIL_POLL_MS);
 });
@@ -1049,20 +1057,13 @@ const tabTones = computed(() => ({
           @click="stopProgress.open(props.sessionId, detail.completion)"
         >Recording completion</BaseButton>
         <BaseButton
-          v-if="lifecycle === 'Completed'"
+          v-if="sourceTemplateRunnable"
           variant="primary"
-          :disabled="!sourceTemplateRunnable"
-          :aria-describedby="sourceTemplateRunnable ? undefined : 'source-template-guidance'"
           title="Start another run from this completed session's source template"
-          @click="openNewSessionDialog"
+          @click="startAnotherRun"
         >
           <Play :size="16" /> Run source template
         </BaseButton>
-        <p v-if="lifecycle === 'Completed' && !sourceTemplateRunnable" id="source-template-guidance" role="status">
-          {{ sourceTemplateGuidance }}
-          <button v-if="sourceTemplateState === 'live' || sourceTemplateState === 'unavailable'"
-            type="button" class="table-action" @click="resolveSourceTemplate({ force: true })">Check again</button>
-        </p>
         <BaseButton
           v-if="isRunningLifecycle(lifecycle) || lifecycle === 'Scheduled'"
           variant="danger"
@@ -1599,11 +1600,6 @@ const tabTones = computed(() => ({
 </template>
 
 <style scoped>
-.detail-actions { align-items: flex-start; }
-#source-template-guidance { flex-basis: 100%; justify-content: flex-end; max-width: 42ch; margin-left: auto; }
-@media (max-width: 760px) {
-  #source-template-guidance { margin-left: 0; justify-content: flex-start; }
-}
 .detail-content {
   overflow: visible;
 }

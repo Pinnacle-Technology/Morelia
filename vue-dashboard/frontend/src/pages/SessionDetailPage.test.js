@@ -52,7 +52,7 @@ describe("template-centric session closure", () => {
   });
 
   it("keeps stop and active recovery controls available", () => {
-    expect(sessionDetailSource).toContain("stopProgress.run(props.sessionId, (options) => stopSession(props.sessionId, options))");
+    expect(sessionDetailSource).toContain("stopSession(props.sessionId)");
     expect(sessionDetailSource).toContain("Recover Stream");
     expect(sessionDetailSource).toContain("Approve Recovery");
     expect(sessionDetailSource).toContain("Retry Recovery");

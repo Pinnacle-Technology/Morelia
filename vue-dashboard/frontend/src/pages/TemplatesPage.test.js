@@ -1,6 +1,4 @@
-import { createRenderer, ssrContextKey } from "vue";
-import { describe, expect, it, vi } from "vitest";
-import TemplatesPage from "./TemplatesPage.vue";
+import { describe, expect, it } from "vitest";
 import {
   TEMPLATE_STATES,
   canRunTemplate,
@@ -9,28 +7,6 @@ import {
   templateControls,
   templateFlowSummary,
 } from "../templates-api";
-
-it.each([
-  ["detail", []],
-  ["review", []],
-  [null, ["/api/v1/device-templates/catalog", "/api/v1/session-templates/catalog"]],
-])("loads the catalogs only when browsing (view %s)", (view, expectedUrls) => {
-  const fetch = vi.fn(async () => ({ ok: true, json: async () => [] }));
-  vi.stubGlobal("fetch", fetch);
-  vi.stubGlobal("document", { addEventListener() {}, removeEventListener() {} });
-  const renderer = createRenderer({
-    createComment: () => ({}), insert() {}, remove() {}, parentNode: () => null, nextSibling: () => null,
-  });
-  const app = renderer.createApp({ ...TemplatesPage, render: () => null }, { view });
-  app.provide(ssrContextKey, {});
-  try {
-    app.mount({});
-    expect(fetch.mock.calls.map(([url]) => url)).toEqual(expectedUrls);
-  } finally {
-    app.unmount();
-    vi.unstubAllGlobals();
-  }
-});
 
 // The server's own allowed_actions vocabulary, per catalog state. These are the
 // values the backend derives; the portal must render these and nothing else.

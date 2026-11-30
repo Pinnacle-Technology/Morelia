@@ -1,13 +1,5 @@
 import { readFileSync } from "node:fs";
-import { createRenderer, createSSRApp, ssrContextKey } from "vue";
-import { renderToString } from "@vue/server-renderer";
-import { afterEach, describe, expect, it, vi } from "vitest";
-import StartRunDialog from "./StartRunDialog.vue";
-import * as templates from "../templates-api";
-import * as planner from "../template-planner-api";
-import * as devices from "../devices-api";
-import * as filesystem from "../filesystem-api";
-import * as sessions from "../session-api";
+import { describe, expect, it } from "vitest";
 import {
   buildTemplateRunPayload,
   composeSinkLocation,
@@ -46,75 +38,6 @@ const RESOLVED = [
 ];
 
 const startRunSource = readFileSync(new URL("./StartRunDialog.vue", import.meta.url), "utf8");
-
-describe("opening the run dialog", () => {
-  let app;
-  const props = { templateId: ACTIVE_TEMPLATE.templateId };
-  const selected = { ...ACTIVE_TEMPLATE, name: "Cortex recording", runnable: true };
-
-  function mount(template = selected) {
-    vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
-    vi.spyOn(templates, "loadSessionTemplate").mockResolvedValue(template);
-    vi.spyOn(templates, "loadDeviceTemplates").mockResolvedValue([]);
-    vi.spyOn(filesystem, "browseDirectories").mockResolvedValue({ path: "C:/runs", exists: true, writable: true });
-    vi.spyOn(sessions, "loadSessionNameSuggestion").mockResolvedValue("Run 1");
-    const renderer = createRenderer({
-      createComment: () => ({}), insert() {}, remove() {}, parentNode: () => null, nextSibling: () => null,
-    });
-    app = renderer.createApp({ ...StartRunDialog, render: () => null }, props);
-    app.provide(ssrContextKey, {});
-    return app.mount({}).$.setupState;
-  }
-
-  afterEach(() => {
-    app?.unmount();
-    vi.restoreAllMocks();
-    vi.unstubAllGlobals();
-  });
-
-  it("shows the editable form through a slow scan and keeps edits through a failed scan and retry", async () => {
-    const pendingPlan = Promise.withResolvers();
-    const plan = vi.spyOn(planner, "loadAssignmentPlan").mockReturnValueOnce(pendingPlan.promise);
-    const pool = vi.spyOn(devices, "loadDevicePool").mockResolvedValue({
-      devices: [{ id: 17, configurationHash: "hash", status: "free", availability: "available" }],
-    });
-    const flow = { ...selected.content.device_flows[0], device_template_content_hash: "hash" };
-    const form = mount({ ...selected, content: { ...selected.content, device_flows: [flow] } });
-    await vi.waitFor(() => expect(plan).toHaveBeenCalledOnce());
-    const html = () => renderToString(createSSRApp({ ...StartRunDialog, setup: () => form }, props));
-    const searching = await html();
-    expect(searching).toContain("Cortex recording");
-    expect(searching).toContain("Searching for devices…");
-    expect(searching).toContain("Sink filename");
-    expect(searching).not.toContain("No free device");
-    expect(form.submitDisabled).toBe(true);
-    expect(pool).not.toHaveBeenCalled();
-    form.name = "Edited during scan";
-    form.setSinkName(0, 0, "my-recording");
-    form.openFolderPicker(0, 0);
-    await form.chooseFolder("D:/recordings");
-
-    pendingPlan.reject(new Error("Scanner disconnected"));
-    await vi.waitFor(() => expect(form.scanState).toBe("error"));
-    expect(await html()).toContain("Scanner disconnected");
-    expect(form.submitDisabled).toBe(true);
-    plan.mockResolvedValue({ assignments: [{ flow_index: 0, device_config_id: 17 }] });
-    await form.rescanDevices();
-    expect(pool).toHaveBeenCalledOnce();
-    expect(form.assignments[0].deviceConfigId).toBe(17);
-    expect(form.sinkLocation(0, 0)).toBe("D:/recordings/my-recording.csv");
-    expect(form.name).toBe("Edited during scan");
-    expect(form.submitDisabled).toBe(false);
-  });
-
-  it("skips device discovery when the template cannot run", async () => {
-    const plan = vi.spyOn(planner, "loadAssignmentPlan");
-    const form = mount({ ...selected, runnable: false });
-    await vi.waitFor(() => expect(form.stale).toBe(true));
-    expect(plan).not.toHaveBeenCalled();
-    expect(form.submitDisabled).toBe(true);
-  });
-});
 
 it("defaults PVFS segments to separate and sends an explicit merge preference", () => {
   const inputs = { template: ACTIVE_TEMPLATE, assignments: RESOLVED };
@@ -205,6 +128,13 @@ describe("sink destination composition", () => {
 });
 
 describe("compact template-run payload", () => {
+  it("stops a direct launch whenever the backend marks the template non-runnable", () => {
+    expect(startRunSource).toContain("!canRunTemplate(selected)");
+    expect(startRunSource.indexOf("!canRunTemplate(selected)")).toBeLessThan(
+      startRunSource.indexOf("loadAssignmentPlan(selected.reference || selected.templateId)"),
+    );
+  });
+
   it("rechecks run eligibility before configuring hardware in an open dialog", () => {
     const configureStart = startRunSource.indexOf("async function configureDevice");
     const configureEnd = startRunSource.indexOf("// --- Submit", configureStart);

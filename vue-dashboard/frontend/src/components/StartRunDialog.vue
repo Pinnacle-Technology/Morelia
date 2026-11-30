@@ -17,7 +17,6 @@ import DeviceScanTable from "./DeviceScanTable.vue";
 import DeviceTemplateDriftDialog from "./DeviceTemplateDriftDialog.vue";
 import FolderPickerDialog from "./FolderPickerDialog.vue";
 import GuardedDialog from "./GuardedDialog.vue";
-import ScanWarnings from "./ScanWarnings.vue";
 import StatusBadge from "./StatusBadge.vue";
 import {
   DEFAULT_DEVICE_GRACE_MINUTES,
@@ -32,6 +31,7 @@ import {
 } from "../session-api";
 import {
   createDeviceConfigFromTemplate,
+  connectionErrorMessage,
   editDeviceConfig,
   isDeviceSelectable,
   loadDeviceConfig,
@@ -56,7 +56,6 @@ import {
 
 const props = defineProps({
   templateId: { type: String, required: true },
-  initialTemplate: { type: Object, default: null },
   startBlockedReason: { type: String, default: "" },
 });
 const emit = defineEmits(["cancel", "created", "open-session", "template-stale"]);
@@ -97,9 +96,7 @@ const deviceTemplates = ref([]);
 const scanState = ref("idle");
 const scanError = ref("");
 const scanWarnings = ref([]);
-let loadVersion = 0;
-let folderCheckVersion = 0;
-const checkingFolders = ref(false);
+const defaultOutputFolder = ref("");
 
 // Which sink the folder picker is open for: { flowIndex, sinkIndex } or null.
 const folderPickerTarget = ref(null);
@@ -411,18 +408,12 @@ function currentOutputFolders() {
 }
 
 async function verifyOutputFolders() {
-  const version = ++folderCheckVersion;
-  checkingFolders.value = true;
   try {
     await validateOutputFolders(currentOutputFolders(), browseDirectories);
-    if (version === folderCheckVersion) folderValidationError.value = "";
+    folderValidationError.value = "";
   } catch (error) {
-    if (version === folderCheckVersion) {
-      folderValidationError.value = describeError(error, "An output folder is unavailable on the session host.");
-    }
+    folderValidationError.value = describeError(error, "An output folder is unavailable on the session host.");
     throw error;
-  } finally {
-    if (version === folderCheckVersion) checkingFolders.value = false;
   }
 }
 
@@ -509,7 +500,6 @@ const submitDisabled = computed(
   () =>
     Boolean(props.startBlockedReason) ||
     loadState.value !== "ready" ||
-    checkingFolders.value ||
     submitting.value ||
     stale.value ||
     !assignments.value.length ||
@@ -526,7 +516,6 @@ const blockedReason = computed(() => {
   if (props.startBlockedReason) return props.startBlockedReason;
   if (stale.value) return "";
   if (unassignedCount.value) {
-    if (scanState.value === "scanning") return "Checking which devices are available for this run…";
     return `Assign a device to ${unassignedCount.value} more stream${unassignedCount.value === 1 ? "" : "s"}.`;
   }
   if (unresolvedSinkCount.value) return "Every file sink needs a folder and a filename.";
@@ -545,12 +534,15 @@ const submitLabel = computed(() => {
 
 // --- Load -------------------------------------------------------------------
 
-function resetAssignments() {
+function resetAssignments(plan) {
   assignments.value = flows.value.map((_, flowIndex) => ({
     flowIndex,
-    deviceConfigId: null,
+    deviceConfigId: plan?.assignments?.find((item) => item.flow_index === flowIndex)?.device_config_id ?? null,
+    // Seeded from the template's own destination when it names one, else the
+    // host's output root — a run cannot proceed without a folder, so starting
+    // from a real one is the difference between confirming and hunting.
     sinks: (templateSinks.value[flowIndex] ?? []).map((sink) => ({
-      folder: sink.sink_folder,
+      folder: sink.sink_folder || defaultOutputFolder.value,
       name: "",
     })),
   }));
@@ -562,26 +554,13 @@ function returnToCurrentTemplate(guidance = "") {
 }
 
 async function rescanDevices() {
-  if (scanState.value === "scanning") return;
-  const version = loadVersion;
   scanState.value = "scanning";
   scanError.value = "";
   scanWarnings.value = [];
   try {
-    // Finish the planner's hardware scan before requesting the device pool.
-    const reference = template.value.reference || template.value.templateId;
-    const initialPlan = assignmentPlan.value ? null : await loadAssignmentPlan(reference);
-    if (version !== loadVersion) return;
     const pool = await loadDevicePool();
-    if (version !== loadVersion) return;
     scanWarnings.value = pool.warnings ?? [];
     devices.value = pool.devices;
-    if (initialPlan) {
-      assignmentPlan.value = initialPlan;
-      for (const assignment of assignments.value) {
-        assignment.deviceConfigId = plannerAssignment(assignment.flowIndex)?.device_config_id ?? null;
-      }
-    }
     // The planner ranks by physical compatibility and may suggest a config
     // whose settings belong to another template. Do not leave that row looking
     // selected once the pool gives us the configuration hashes needed to tell.
@@ -593,7 +572,6 @@ async function rescanDevices() {
     }
     scanState.value = "ready";
   } catch (reason) {
-    if (version !== loadVersion) return;
     // The previous list stays on screen: a live scan takes a couple of seconds,
     // and blanking the table would make an already-assigned device flicker out.
     scanState.value = "error";
@@ -601,16 +579,7 @@ async function rescanDevices() {
   }
 }
 
-async function load(initialTemplate = null) {
-  const version = ++loadVersion;
-  ++folderCheckVersion;
-  checkingFolders.value = false;
-  assignmentPlan.value = null;
-  assignments.value = [];
-  devices.value = [];
-  deviceTemplates.value = [];
-  scanState.value = "idle";
-  nameSuggestion.value = "";
+async function load() {
   loadState.value = "loading";
   loadError.value = "";
   submitError.value = "";
@@ -618,10 +587,7 @@ async function load(initialTemplate = null) {
   stale.value = false;
   collision.value = null;
   try {
-    const selected = initialTemplate?.templateId === props.templateId
-      ? initialTemplate
-      : await loadSessionTemplate(props.templateId);
-    if (version !== loadVersion) return;
+    const selected = await loadSessionTemplate(props.templateId);
     template.value = selected;
     loadedRevision.value = selected;
     if (!canRunTemplate(selected)) {
@@ -629,28 +595,31 @@ async function load(initialTemplate = null) {
       returnToCurrentTemplate(templateStateHint(selected));
       return;
     }
-    resetAssignments();
-    loadState.value = "preparing";
-    rescanDevices();
-    const [suggestionResult, folderResult, deviceTemplateResult] = await Promise.allSettled([
+    // Deliberately WITHOUT the device pool. The assignment planner runs its own
+    // device discovery, and the two scans contend: issued concurrently, the
+    // planner request never returns and the dialog sits on "Preparing template
+    // run…" forever. Everything batched here is scan-free.
+    const [planResult, suggestionResult, folderResult, deviceTemplateResult] = await Promise.allSettled([
+      loadAssignmentPlan(selected.reference || selected.templateId),
       loadSessionNameSuggestion(selected.templateId),
       browseDirectories(),
       loadDeviceTemplates(),
     ]);
-    if (version !== loadVersion) return;
+    if (planResult.status === "rejected") throw planResult.reason;
+    assignmentPlan.value = planResult.value;
     nameSuggestion.value = suggestionResult.status === "fulfilled" ? suggestionResult.value : "";
-    if (folderResult.status === "fulfilled") {
-      for (const assignment of assignments.value) {
-        for (const sink of assignment.sinks) {
-          if (!sink.folder) sink.folder = folderResult.value.path ?? "";
-        }
-      }
-    }
+    if (folderResult.status === "fulfilled") defaultOutputFolder.value = folderResult.value.path ?? "";
     deviceTemplates.value = deviceTemplateResult.status === "fulfilled" ? deviceTemplateResult.value : [];
-    loadState.value = "ready";
+    resetAssignments(planResult.value);
+    // Validate template-seeded paths during preparation so an unavailable
+    // destination disables Start immediately, before the operator submits.
     await verifyOutputFolders().catch(() => {});
+    loadState.value = "ready";
+    // Now that the planner has answered, discover the pool — not awaited, so the
+    // form paints immediately and the device tables fill in behind their own
+    // "Scanning…" state rather than holding the whole dialog back.
+    rescanDevices();
   } catch (error) {
-    if (version !== loadVersion) return;
     template.value = null;
     loadError.value = describeError(error, "This template run could not be prepared.");
     loadState.value = "error";
@@ -912,20 +881,17 @@ function onKeydown(event) {
 }
 
 onMounted(() => {
-  load(props.initialTemplate);
+  load();
   window.addEventListener("keydown", onKeydown);
 });
-onBeforeUnmount(() => {
-  ++loadVersion;
-  window.removeEventListener("keydown", onKeydown);
-});
+onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
 watch(isScheduled, (scheduled, _, onCleanup) => {
   if (!scheduled) return;
   scheduleNow.value = Date.now();
   const timer = window.setInterval(() => { scheduleNow.value = Date.now(); }, 1000);
   onCleanup(() => window.clearInterval(timer));
 });
-watch(() => props.templateId, () => load());
+watch(() => props.templateId, load);
 </script>
 
 <template>
@@ -939,11 +905,11 @@ watch(() => props.templateId, () => load());
       </header>
 
       <div class="dialog__content">
-        <p v-if="loadState === 'loading'" class="empty-state" aria-busy="true">Loading template…</p>
+        <p v-if="loadState === 'loading'" class="empty-state" aria-busy="true">Preparing template run…</p>
         <div v-else-if="loadError" class="form-notice" role="alert">
           <AlertTriangle :size="18" />
           <span>{{ loadError }}</span>
-          <BaseButton variant="secondary" @click="load()"><RefreshCw :size="16" /> Retry</BaseButton>
+          <BaseButton variant="secondary" @click="load"><RefreshCw :size="16" /> Retry</BaseButton>
         </div>
 
         <template v-else-if="template">
@@ -1019,7 +985,7 @@ watch(() => props.templateId, () => load());
                       <h4 :id="`stream-${assignment.flowIndex}-title`" class="section-kicker">
                         Stream {{ assignment.flowIndex + 1 }}
                       </h4>
-                      <StatusBadge compact :value="!assignmentPlan && scanState === 'scanning' ? 'Checking' : flowReady(assignment.flowIndex) ? 'Ready' : 'Needs setup'" />
+                      <StatusBadge compact :value="flowReady(assignment.flowIndex) ? 'Ready' : 'Needs setup'" />
                     </div>
                     <strong
                       v-if="flows[assignment.flowIndex]?.nickname && flows[assignment.flowIndex]?.nickname !== `Stream ${assignment.flowIndex + 1}`"
@@ -1040,14 +1006,21 @@ watch(() => props.templateId, () => load());
                   :selectable="(device) => isPreferenceSelectable(device, assignment.flowIndex)"
                   :scanning="scanState === 'scanning'"
                   :scan-error="scanState === 'error' ? scanError : ''"
-                  :empty-message="scanState === 'scanning' ? 'Searching for devices…' : 'No free device is available for this stream.'"
+                  empty-message="No free device is available for this stream."
                   @toggle="assignDevice(assignment.flowIndex, $event)"
                   @configure="configureDevice(assignment.flowIndex, $event)"
                   @rescan="rescanDevices"
                 >
                   <template #heading><h4>Pick a device for this stream</h4></template>
                   <template #notices>
-                    <ScanWarnings :warnings="scanWarnings" :devices="devices" />
+                    <section v-if="scanWarnings.length" class="scan-warnings" role="status" aria-label="Scan warnings">
+                      <strong>Scan warnings</strong>
+                      <ul>
+                        <li v-for="(warning, index) in scanWarnings" :key="`${warning.transport ?? 'scan'}:${warning.code ?? index}:${index}`">
+                          <strong v-if="warning.transport">{{ warning.transport.toUpperCase() }}: </strong>{{ connectionErrorMessage(warning) }}
+                        </li>
+                      </ul>
+                    </section>
                   </template>
                 </DeviceScanTable>
 
@@ -1508,6 +1481,17 @@ watch(() => props.templateId, () => load());
 .schedule-field {
   max-width: 24rem;
   margin-top: var(--space-4);
+}
+.scan-warnings {
+  margin: var(--space-3);
+  padding: var(--space-3);
+  border: 1px solid var(--warning);
+  border-radius: var(--radius-md);
+  background: var(--surface-sage);
+}
+.scan-warnings ul {
+  margin: var(--space-2) 0 0;
+  padding-left: var(--space-4);
 }
 .notice-detail {
   display: block;

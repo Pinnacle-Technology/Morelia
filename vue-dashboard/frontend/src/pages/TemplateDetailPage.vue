@@ -23,7 +23,6 @@ import {
 
 const props = defineProps({
   templateId: { type: String, default: null },
-  initialTemplate: { type: Object, default: null },
   // "detail" or "review" — review opens straight into the change comparison.
   view: { type: String, default: "detail" },
 });
@@ -189,7 +188,7 @@ function variantFor(control) {
   return "secondary";
 }
 
-async function refresh(initialTemplate = null) {
+async function refresh() {
   if (!props.templateId) {
     state.value = "ready";
     loadError.value = "No template selected.";
@@ -198,9 +197,7 @@ async function refresh(initialTemplate = null) {
   state.value = "loading";
   loadError.value = "";
   try {
-    template.value = initialTemplate?.templateId === props.templateId
-      ? initialTemplate
-      : await loadSessionTemplate(props.templateId);
+    template.value = await loadSessionTemplate(props.templateId);
     sourceError.value = "";
     deviceTemplatesError.value = "";
     templateToml.value = "";
@@ -284,8 +281,8 @@ function activate(control) {
   run(control);
 }
 
-onMounted(() => refresh(props.initialTemplate));
-watch(() => props.templateId, () => refresh());
+onMounted(refresh);
+watch(() => props.templateId, refresh);
 </script>
 
 <template>
