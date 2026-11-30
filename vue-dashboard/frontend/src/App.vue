@@ -1,5 +1,5 @@
 <script setup>
-import { computed, onBeforeUnmount, onMounted, ref } from "vue";
+import { computed, onBeforeUnmount, onMounted, ref, watch } from "vue";
 import AppHeader from "./components/AppHeader.vue";
 import PrimaryNav from "./components/PrimaryNav.vue";
 import CatalogPage from "./pages/CatalogPage.vue";
@@ -23,6 +23,18 @@ const selectedSessionId = ref(initialRoute.sessionId);
 const createdSessionInitialLifecycle = ref(null);
 const selectedTemplateId = ref(initialRoute.templateId);
 const templateView = ref(initialRoute.templateView);
+const shell = ref(null);
+
+function hideBannerOnContentScroll(event) {
+  const target = event.target;
+  if (target.scrollTop > 0 && target.closest(".page") && !target.closest('[role="dialog"]')) {
+    shell.value.scrollTop = shell.value.querySelector(".app-header").offsetHeight;
+  }
+}
+
+watch([activeTab, selectedSessionId, selectedTemplateId, templateView], () => {
+  if (shell.value) shell.value.scrollTop = 0;
+});
 // The catalog polls itself in the background, so Overview and Sessions pick up
 // lifecycle changes made anywhere — this tab's wizard, the CLI, the runtime
 // promoting a Starting session to Active — without a reload. The explicit
@@ -131,10 +143,10 @@ onBeforeUnmount(() => {
 </script>
 
 <template>
-  <div class="app-shell">
+  <div ref="shell" class="app-shell">
     <AppHeader />
     <PrimaryNav :active="activeTab" @change="changeTab" @new-template="newTemplate" />
-    <main class="app-main">
+    <main class="app-main" @scroll.capture.passive="hideBannerOnContentScroll">
       <OverviewPage
         v-if="activeTab === 'overview' && !selectedSessionId && !templateView"
         :sessions="sessionCatalog"

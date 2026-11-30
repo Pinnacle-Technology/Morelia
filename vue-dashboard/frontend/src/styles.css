@@ -34,8 +34,8 @@ h1, h2, h3, p, dl, dd { margin: 0; }
 code { font-family: var(--font-mono); font-size: var(--fs-xs); }
 .visually-hidden { position: absolute !important; width: 1px !important; height: 1px !important; overflow: hidden !important; margin: -1px !important; padding: 0 !important; white-space: nowrap !important; clip: rect(0 0 0 0) !important; clip-path: inset(50%) !important; border: 0 !important; }
 
-.app-shell { display: flex; width: 100%; height: 100%; min-width: 0; flex-direction: column; overflow: hidden; }
-.app-main { display: flex; min-width: 0; min-height: 0; flex: 1; overflow: hidden; background-color: var(--surface-page); background-image: var(--texture-diagonal); }
+.app-shell { display: flex; width: 100%; height: 100%; min-width: 0; flex-direction: column; overflow-x: hidden; overflow-y: auto; }
+.app-main { display: flex; min-width: 0; min-height: 0; flex: 0 0 calc(100% - 60px); overflow: hidden; background-color: var(--surface-page); background-image: var(--texture-diagonal); }
 .page { width: 100%; height: 100%; min-height: 0; overflow: auto; padding: var(--space-6) var(--content-gutter); background: transparent; }
 .page--overview { display: grid; align-content: start; gap: var(--space-5); }
 .page--overview > * { min-width: 0; }
@@ -61,6 +61,7 @@ code { font-family: var(--font-mono); font-size: var(--fs-xs); }
 .header-status--quiet { color: var(--text-on-dark-muted); }
 .header-time { color: var(--text-on-dark-muted); white-space: nowrap; font: 0.7rem var(--font-mono); }
 .primary-nav {
+  position: sticky; top: 0; z-index: 10;
   display: flex; width: 100%; min-width: 0; max-width: 100%; min-height: 60px; flex: 0 0 auto; align-items: stretch; gap: var(--space-4);
   padding: 0 var(--content-gutter); border-bottom: 1px solid var(--green-950); background: var(--surface-dark-deep);
   box-shadow: inset 0 1px rgba(255, 255, 255, 0.06), 0 2px 8px rgba(5, 48, 25, 0.14);

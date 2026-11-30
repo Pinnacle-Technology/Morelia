@@ -22,7 +22,6 @@ const timeLabel = computed(() =>
 <template>
   <header class="app-header">
     <div class="header-intro">
-     
       <div class="header-intro__copy">
         <span class="header-eyebrow">{{ timeLabel }}</span>
         <strong class="header-title">Acquisition control center</strong>
