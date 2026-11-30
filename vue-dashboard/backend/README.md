@@ -53,6 +53,22 @@ The [Stop and recording completion reference](STOP_RECORDING_COMPLETION.md)
 maps the release, PVFS recovery, verification, retry, and Start admission flow
 to its implementation. Deployment requires migrations through `0003`.
 
+### Recording startup timeout
+
+The backend waits up to 120 seconds for a runtime host to announce both its
+port and readiness. This deadline includes watchdog preflight and the first
+data checks. Startup output does not extend the deadline.
+
+Set `STARTUP_TIMEOUT_SECONDS` under `[RUNTIME_HOST]` in `settings.toml`, or set
+`RUNTIME_HOST_STARTUP_TIMEOUT_SECONDS` in the environment. Use a finite positive
+number of seconds. Restart the backend after changing this setting.
+
+On expiry, the backend reports `runtime_startup_failed` with error type
+`StartupTimeout` and attempts to stop the host and its watchdog. The existing
+cleanup grace periods run after the startup deadline. Devices remain reserved
+if process termination or hardware release cannot be confirmed. A stuck Windows
+USB driver may still require disconnecting the device or restarting Windows.
+
 For Windows resource failures or recording stalls, use the opt-in
 [resource diagnostic probe](tools/diagnose_resources.md). It records system and
 process counters alongside PVFS progress without opening acquisition devices.
