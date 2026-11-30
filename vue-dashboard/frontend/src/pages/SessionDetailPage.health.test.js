@@ -151,3 +151,21 @@ it.each(["stopping", "completed", "cancelled"])("lets %s end startup before any 
   expect(page.lifecycle.toLowerCase()).toBe(status);
   expect(page.ratCaption).not.toBe("Session starting");
 });
+
+it("recovers the rerun action after a completed session's first template lookup fails", async () => {
+  vi.useFakeTimers();
+  const snapshot = reportedSession();
+  snapshot.session.status = "completed";
+  snapshot.session.source_template_id = "source-82";
+  const fetch = vi.fn()
+    .mockRejectedValueOnce(new Error("Template lookup failed"))
+    .mockResolvedValue({ ok: true, json: async () => ({ template_id: "source-82", state: "ACTIVE", runnable: true }) });
+  vi.stubGlobal("fetch", fetch);
+  const page = await mount(snapshot);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(page.sourceTemplateGuidance).toBe("Template lookup failed");
+  expect(page.sourceTemplateRunnable).toBe(false);
+  await vi.advanceTimersByTimeAsync(5000);
+  expect(page.sourceTemplateRunnable).toBe(true);
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/v1/session-templates/source-82")).toHaveLength(2);
+});

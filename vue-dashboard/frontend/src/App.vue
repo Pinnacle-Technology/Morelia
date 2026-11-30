@@ -24,6 +24,7 @@ const activeTab = ref(initialRoute.tab);
 const selectedSessionId = ref(initialRoute.sessionId);
 const createdSessionInitialLifecycle = ref(null);
 const selectedTemplateId = ref(initialRoute.templateId);
+const initialRunTemplate = ref(null);
 const templateView = ref(initialRoute.templateView);
 const shell = ref(null);
 
@@ -93,10 +94,11 @@ function openCreatedSession(result) {
   syncHash();
 }
 
-function openTemplate(id, view = "detail") {
+function openTemplate(id, view = "detail", initialTemplate = null) {
   activeTab.value = "templates";
   selectedSessionId.value = null;
   selectedTemplateId.value = id;
+  initialRunTemplate.value = initialTemplate;
   templateView.value = view;
   syncHash();
 }
@@ -136,6 +138,7 @@ function syncHash() {
 
 function applyHash() {
   const route = parseHash(window.location.hash);
+  initialRunTemplate.value = null;
   activeTab.value = route.tab;
   selectedSessionId.value = route.sessionId;
   createdSessionInitialLifecycle.value = null;
@@ -204,6 +207,7 @@ onBeforeUnmount(() => {
       <TemplatesPage
         v-else-if="templateView"
         :template-id="selectedTemplateId"
+        :initial-template="initialRunTemplate"
         :view="templateView === 'run' ? 'detail' : templateView"
         @open-template="openTemplate($event, 'detail')"
         @review-template="openTemplate($event, 'review')"
@@ -224,7 +228,7 @@ onBeforeUnmount(() => {
         :session-id="selectedSessionId"
         :initial-lifecycle="createdSessionInitialLifecycle"
         @back="returnToSessions"
-        @start-another-run="openTemplate($event, 'run')"
+        @start-another-run="(id, template) => openTemplate(id, 'run', template)"
         @state-changed="refreshSessionCatalog({ silent: true })"
       />
       <SessionsPage
@@ -255,6 +259,7 @@ onBeforeUnmount(() => {
       v-if="templateView === 'run' && selectedTemplateId"
       :key="selectedTemplateId"
       :template-id="selectedTemplateId"
+      :initial-template="initialRunTemplate"
       :start-blocked-reason="startBlockedReason"
       @cancel="openTemplate(selectedTemplateId, 'detail')"
       @created="openCreatedSession"
