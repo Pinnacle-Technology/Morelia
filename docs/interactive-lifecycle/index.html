@@ -1,0 +1,78 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>Morelia · Inside a run</title>
+  <link rel="stylesheet" href="styles.css">
+  <link rel="stylesheet" href="surge.css">
+</head>
+<body>
+  <header class="masthead"><div class="brand">MORELIA <span>/ architecture guide</span></div><span class="edition">USB incident review · October 21, 2026</span></header>
+  <main>
+    <div class="intro"><div><p class="eyebrow">INSIDE A RUN</p><h1>The lifecycle graph.</h1></div><a href="GUIDELINES.md" class="guide-link">Diagram guidelines ↗</a></div>
+    <nav class="phases" aria-label="Lifecycle phase">
+      <button data-phase="startup"><span>01</span> Startup</button>
+      <button data-phase="acquisition"><span>02</span> Acquisition</button>
+      <button data-phase="shutdown"><span>03</span> Shutdown</button>
+      <button data-phase="surge"><span>04</span> USB / memory surge</button>
+    </nav>
+    <section class="phase-intro"><div><h2 id="phase-title"></h2><p id="phase-summary"></p></div></section>
+    <section id="surge-evidence" class="surge-evidence" aria-label="Surge evidence and limits" hidden>
+      <div><strong>Kernel evidence · same run</strong><p>51.69 MB and 3.490 GB Ftdi allocation events match suspicious registry-query lengths. These are individual allocations, not total RAM or a 51 GB footprint.</p></div>
+      <div><strong>What actually stops</strong><p>Four lost frames produce four exact writer gaps. Writers report failure and exit with code 0. Acquisition cleanup raises an exception. The watchdog keeps running.</p></div>
+      <div><strong>What remains uncertain</strong><p>Send errors precede the large ETL event timestamp. Shared-resource pressure is plausible, but the exact exhausted resource is unproven. Dashed amber arrows retain that limit.</p></div>
+      <details class="surge-investigation"><summary>Evidence, process outcomes, and timing</summary><ul>
+        <li><strong>Scope:</strong> October 21 third VCP run, 14:36 incident. ACA represents four independent worker/writer pairs: ACA, ANA, AVA, and BJLA. Times are CDT.</li>
+        <li><strong>Kernel:</strong> System PID 4, thread 20344, nonpaged pool tag Ftdi. Allocation events at 14:36:56.301 and 14:36:57.925; matched frees follow 0.380 ms and 4.913 ms later. ETL reports zero lost events.</li>
+        <li><strong>Application:</strong> Four 156-byte frame commands fail with Windows error 1450 at 14:36:57.095–.515. Every failed sequence exactly matches a writer gap at .530–.546.</li>
+        <li><strong>Writer:</strong> Current code treats a gap as fatal to recording. It catches the exception, closes the native writer, emits a failed receipt, and returns. Exit code 0 does not mean a complete recording.</li>
+        <li><strong>Acquisition:</strong> A separate receipt relay stores the sink failure. The worker traceback shows sink cleanup raising ManagedPvfsSinkError. A failed pipe write alone does not establish that the feeder thread died.</li>
+        <li><strong>Watchdog:</strong> Still reporting and attempting recovery. A live watchdog cannot restore missing samples or guarantee a successful restart.</li>
+        <li><strong>Causality:</strong> Registry lengths match allocation sizes after page rounding. The exact origin of those lengths, resource limit behind error 1450, and initiating device action still need proof.</li>
+        <li><strong>Separate incidents:</strong> The later 14:45 error wave is outside this ETL. Older October 14/16 results remain in the evidence history; they are not measurements from this run.</li>
+      </ul><p><a href="evidence/usb-surge.md" target="_blank">Current evidence and earlier experiments</a></p></details>
+    </section>
+    <section class="graph-shell" aria-label="Interactive architecture graph">
+      <div class="toolbar"><div class="legend"><span><i class="process-key"></i>Process</span><span><i class="thread-key"></i>Thread</span><span class="key-call">→ Call</span><span class="key-data">→ Data</span><span class="key-report">⇢ Report</span><span class="key-lifecycle">→ Lifecycle</span><span>⋯ Ownership / inheritance</span></div><div class="actions"><button id="expand-all">Reveal all threads</button><button id="collapse">Overview</button><button id="panel-toggle" aria-expanded="false" aria-controls="inspector">Show details</button><button id="configure-run" aria-expanded="false" aria-controls="run-config" aria-haspopup="dialog">Configure this run</button><button id="play-walkthrough">Play walkthrough</button></div></div>
+      <div id="run-config" class="run-config" role="dialog" aria-labelledby="config-title" hidden>
+        <div class="config-heading"><h2 id="config-title">Configure this run</h2><button id="close-config" aria-label="Close run configuration">×</button></div>
+        <p id="scenario-summary" aria-live="polite"></p>
+        <div id="stream-controls"></div>
+        <div class="config-actions"><button id="add-stream">Add device / stream</button><button id="reset-scenario">Reset</button></div>
+        <fieldset class="detail-options"><legend>Details to display</legend><label><input type="checkbox" id="show-persistence"> Internal outboxes, launch files and logs</label><button id="show-storage">Where data is saved</button></fieldset>
+        <p>Choose devices and outputs to explore their processes and storage. This diagram does not connect to hardware.</p>
+      </div>
+      <div class="walkthrough-checkpoints"><label for="walkthrough-checkpoint">Walkthrough checkpoint</label><select id="walkthrough-checkpoint"><option value="">Jump to a checkpoint…</option></select><span>Choose a checkpoint, then press the play button.</span></div>
+      <div id="walkthrough-controls" hidden>
+        <div class="walkthrough-actions"><div class="walkthrough-transport" role="group" aria-label="Walkthrough playback"><button id="walkthrough-previous" class="transport-button" aria-label="Previous step" title="Previous step"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M6 5v14M18 5l-9 7 9 7Z"/></svg></button><button id="walkthrough-pause" class="transport-button transport-play" aria-label="Pause" title="Pause" data-playing="true"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path class="play-symbol" d="m9 5 10 7-10 7Z"/><path class="pause-symbol" d="M8 5v14M16 5v14"/></svg></button><button id="walkthrough-next" class="transport-button" aria-label="Next step" title="Next step"><svg viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M18 5v14M6 5l9 7-9 7Z"/></svg></button></div><button id="walkthrough-restart">Restart</button><label>Speed <select id="walkthrough-speed" aria-label="Walkthrough speed"><option value="12000">Slow · 12 seconds</option><option value="8000" selected>Normal · 8 seconds</option><option value="4000">Fast · 4 seconds</option></select></label><button id="walkthrough-exit">Exit walkthrough</button></div>
+        <div class="walkthrough-heading"><strong id="walkthrough-title"></strong><span id="walkthrough-count"></span></div>
+        <p id="walkthrough-context"></p>
+        <p id="walkthrough-description" aria-live="polite"></p>
+        <p id="walkthrough-connection"></p>
+        <small>One component per step. This is a guided reading order, not a global execution timeline. Threads overlap; dashed amber links remain unproven.</small>
+      </div>
+      <div id="viewport">
+        <svg id="graph" aria-label="Process and class dependency graph" role="group"></svg>
+        <aside id="inspector" aria-label="Selected component details" aria-live="polite" hidden></aside>
+        <div class="canvas-hint">Hover a component to trace its arrows · Select an arrow for evidence · Drag to pan</div>
+        <div class="zoom-controls"><button id="zoom-out" aria-label="Zoom out">−</button><span id="zoom-value">100%</span><button id="zoom-in" aria-label="Zoom in">+</button><button id="fit">Fit graph</button><button id="fullscreen" aria-label="Toggle fullscreen">⛶</button></div>
+      </div>
+      <div class="graph-footer"><span id="graph-status" aria-live="polite"></span><span id="scale-hint" aria-live="polite"></span><span>Grouped arrows retain every relationship · All arrows are inspectable</span></div>
+      <details class="reading-help"><summary>How to read connections and storage</summary>
+      <div class="sequence-guide"><strong>1 → 2 → 3</strong> Numbers order actions within the same caller. <strong>Data model</strong> means a record or configuration. Thread/process starts are concurrent handoffs; “if” marks a conditional branch.</div>
+      <div class="storage-guide">Gold cards show storage for your selected outputs. Select a database to inspect its models and every persisted field. Internal outboxes, launch files and logs are optional details.</div>
+      </details>
+    </section>
+    <footer><strong>Reading this map</strong><p>Each configured stream has an acquisition worker and a watcher thread. One AcknowledgedDataFlow manages the workers. The Manager serves their shared heartbeat state. Each selected PVFS output adds its own writer process. The menu supports up to four streams with one sink of each selected type per stream and inline callbacks.</p><p>Each phase shows its calls, data, lifecycle evidence, and relevant structural relationships. A shared object can appear in several execution contexts; this does not create extra instances. Paths and schemas come from source, not a live deployment. JSON columns hold structured payloads whose keys depend on their contract. Source links identify those models.</p></footer>
+  </main>
+  <script src="architecture.js"></script>
+  <script src="storage.js"></script>
+  <script src="schemas.js"></script>
+  <script src="examples.js"></script>
+  <script src="scenario.js"></script>
+  <script src="surge.js"></script>
+  <script src="walkthrough.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

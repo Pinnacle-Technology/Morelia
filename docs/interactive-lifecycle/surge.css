@@ -1,0 +1,12 @@
+.surge-evidence { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 24px; margin: 0 0 20px; padding: 16px 0; border-block: 1px solid #d9e2e8; font-size: 13px; line-height: 1.55; }
+.surge-evidence[hidden] { display: none; }
+.surge-evidence strong { color: #475e6d; }
+.surge-evidence p { margin: 5px 0 0; }
+.graph-edge.hypothesis .edge-line { stroke-dasharray: 5 6; stroke-width: 2; }
+.phases { flex-wrap: wrap; }
+.graph-edge.delivery-broken .edge-line { stroke: #b42318 !important; stroke-width: 5 !important; stroke-dasharray: 9 6; }
+.edge-caption.delivery-broken .edge-label { fill: #a51d14 !important; }
+.edge-caption.delivery-broken .edge-label-bg { stroke: #b42318 !important; fill: #fff1ed; }
+.graph-node.delivery-broken > rect { stroke: #b42318 !important; stroke-width: 4; }
+.graph-edge.delivery-stopped .edge-line { stroke: #b86819 !important; stroke-dasharray: 3 7; }
+@media (max-width: 760px) { .surge-evidence { grid-template-columns: 1fr; gap: 12px; } }

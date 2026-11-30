@@ -1,0 +1,12 @@
+Documentation evidence snapshot only; these files are not imported by the application.
+
+Python version: CPython 3.14.7, as recorded by the repository .venv/pyvenv.cfg.
+Extraction date: October 14, 2026.
+Original installation: C:/Users/ahoang/AppData/Local/Programs/Python/Python314/
+managers.py origin: Lib/multiprocessing/managers.py
+context.py origin: Lib/multiprocessing/context.py
+LICENSE.txt origin: LICENSE.txt
+
+Files were copied without editing so graph source line references remain stable.
+The graph describes implementation details from this local interpreter snapshot.
+Other Python versions can change Manager implementation or thread naming.
