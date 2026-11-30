@@ -49,6 +49,7 @@ def shutdown_control_plane():
     payload = request.get_json(silent=True) or {}
     force = bool(payload.get("force", False)) if isinstance(payload, dict) else False
     runtime_shutdown = _shutdown_runtime_hosts(force=force)
+    _stop_background_workers()
     _schedule_process_shutdown()
     return {
         "shutdown_scheduled": True,
@@ -62,6 +63,7 @@ def restart_control_plane():
     state.begin_restart()
     supervisor = current_app.extensions.get("host_supervisor")
     result = supervisor.quiesce() if supervisor is not None else {"tracked_runtime_count": 0}
+    _stop_background_workers()
     _schedule_process_shutdown()
     return {
         "quiesced": True,
@@ -99,6 +101,18 @@ def _shutdown_runtime_hosts(*, force: bool) -> dict[str, object]:
             "forced": force,
         }
     return supervisor.stop_all(force=force)
+
+
+def _stop_background_workers() -> None:
+    """Release background workers before Windows hard-terminates the backend."""
+    scheduler = current_app.extensions.get("scheduled_run_coordinator")
+    finalizer = current_app.extensions.get("finalizer_process_driver")
+    try:
+        if scheduler is not None:
+            scheduler.stop()
+    finally:
+        if finalizer is not None:
+            finalizer.stop()
 
 
 def _schedule_process_shutdown() -> None:

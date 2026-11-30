@@ -70,6 +70,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Run a single scan-and-finalize cycle, then exit",
     )
+    parser.add_argument("--containment-marker", default=None)
+    parser.add_argument("--parent-pid", type=int, default=None)
     return parser
 
 
@@ -118,6 +120,13 @@ def main(
     poll_interval_seconds: float | None = None,
 ) -> int:
     args = build_arg_parser().parse_args(argv)
+    from app.finalizer_process.driver import install_finalizer_guard
+
+    _process_tree_guard = install_finalizer_guard(
+        args.worker_id,
+        args.containment_marker,
+        args.parent_pid,
+    )
     config = get_config(args.config)
 
     # stderr, not stdout: stdout carries the READY handshake.

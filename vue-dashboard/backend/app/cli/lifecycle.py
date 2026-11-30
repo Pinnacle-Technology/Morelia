@@ -171,9 +171,11 @@ def run_daemon(*, debug: bool = False, adopt_only: bool = False) -> None:
     )
     parsed_url = urlparse(app.config["CONTROL_PLANE_BASE_URL"])
     _install_termination_signal_handler()
-    finalizer = _start_finalizer_process(app)
-    scheduled_runs = _start_scheduled_run_coordinator(app)
+    finalizer = None
+    scheduled_runs = None
     try:
+        finalizer = _start_finalizer_process(app)
+        scheduled_runs = _start_scheduled_run_coordinator(app)
         app.run(
             host=parsed_url.hostname or "127.0.0.1",
             port=parsed_url.port or 5000,
@@ -181,11 +183,13 @@ def run_daemon(*, debug: bool = False, adopt_only: bool = False) -> None:
             use_reloader=False,
         )
     finally:
-        if scheduled_runs is not None:
-            scheduled_runs.stop()
-        _teardown_runtime_hosts(app)
-        if finalizer is not None:
-            finalizer.stop()
+        try:
+            if scheduled_runs is not None:
+                scheduled_runs.stop()
+            _teardown_runtime_hosts(app)
+        finally:
+            if finalizer is not None:
+                finalizer.stop()
 
 
 def _start_finalizer_process(app):
