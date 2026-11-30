@@ -28,6 +28,7 @@ import { importTemplateFile } from "../template-import";
 
 const props = defineProps({
   templateId: { type: String, default: null },
+  initialTemplate: { type: Object, default: null },
   // null renders the catalog; "detail"/"review" delegate to the detail page.
   view: { type: String, default: null },
 });
@@ -394,7 +395,7 @@ async function importFile(event) {
 }
 
 onMounted(() => {
-  refresh();
+  if (!showingDetail.value && !showingDeviceDetail.value) refresh();
   document.addEventListener("pointerdown", closeMenusOnOutsideClick);
 });
 
@@ -412,6 +413,7 @@ onBeforeUnmount(() => document.removeEventListener("pointerdown", closeMenusOnOu
   <TemplateDetailPage
     v-else-if="showingDetail"
     :template-id="props.templateId"
+    :initial-template="props.initialTemplate"
     :view="props.view"
     @back="emit('back')"
     @run-template="emit('run-template', $event)"

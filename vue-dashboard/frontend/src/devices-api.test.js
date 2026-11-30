@@ -21,6 +21,31 @@ it("rejects an unusable pool response", async () => {
   await expect(loadDevicePool()).rejects.toThrow("unexpected response shape");
 });
 
+it("reads the planner's retained device scan without starting another scan", async () => {
+  const fetchMock = vi.fn().mockResolvedValue({ ok: true, json: async () => ({ scan_id: "plan-1", devices: [] }) });
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(loadDevicePool("plan-1")).resolves.toMatchObject({ scanId: "plan-1" });
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/v1/devices/scans/plan-1"]);
+});
+
+it("starts a fresh scan when the planner's scan has expired", async () => {
+  const fetchMock = vi.fn()
+    .mockResolvedValueOnce({ ok: false, json: async () => ({ status: 404 }) })
+    .mockResolvedValueOnce({ ok: true, json: async () => ({ scan_id: "new-scan", devices: [] }) });
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(loadDevicePool("expired")).resolves.toMatchObject({ scanId: "new-scan" });
+  expect(fetchMock.mock.calls.map(([url]) => url)).toEqual(["/api/v1/devices/scans/expired", "/api/v1/devices/pool"]);
+});
+
+it("surfaces scan lookup errors without probing the hardware again", async () => {
+  const fetchMock = vi.fn().mockResolvedValue({
+    ok: false, json: async () => ({ status: 503, detail: "Discovery unavailable" }),
+  });
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(loadDevicePool("plan-1")).rejects.toThrow("Discovery unavailable");
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
 it("sends device mutations through the backend contract", async () => {
   const fetchMock = vi.fn(async (_url, options) => ({ ok: true, json: async () => JSON.parse(options.body) }));
   vi.stubGlobal("fetch", fetchMock);

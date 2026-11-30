@@ -1,6 +1,13 @@
 import { requestJson } from "./api-client";
 
-export async function loadDevicePool() {
+export async function loadDevicePool(scanId) {
+  if (scanId) {
+    try {
+      return await loadDeviceScan(scanId);
+    } catch (error) {
+      if (error.problem?.status !== 404) throw error;
+    }
+  }
   const response = await requestJson("/api/v1/devices/pool");
   return normalizeDevicePool(response);
 }
