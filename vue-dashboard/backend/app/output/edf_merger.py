@@ -75,9 +75,7 @@ def _edf_merger(request: MergeRequest, *, publish: bool) -> MergeResult:
     temp_path: Path | None = None
     try:
         ordered = _ordered_components(request)
-        signal_lists, signal_headers, header, per_segment_counts = _read_and_validate(
-            ordered
-        )
+        signal_lists, signal_headers, header, per_segment_counts = _read_and_validate(ordered)
         merged_signals = _concatenate(signal_lists, len(signal_headers))
 
         published_path = _published_path(request.base_path)
@@ -85,9 +83,7 @@ def _edf_merger(request: MergeRequest, *, publish: bool) -> MergeResult:
         temp_path.parent.mkdir(parents=True, exist_ok=True)
 
         # digital=True: write the exact digital codes we read, no re-quantization.
-        highlevel.write_edf(
-            str(temp_path), merged_signals, signal_headers, header, digital=True
-        )
+        highlevel.write_edf(str(temp_path), merged_signals, signal_headers, header, digital=True)
 
         sample_count = _verify(temp_path, signal_headers, merged_signals)
 
@@ -144,10 +140,8 @@ def _ordered_components(request: MergeRequest) -> list:
         )
 
     if ordered[0].previous_output_id is not None:
-        raise EdfMergeError(
-            "head component (segment_index 0) must have no previous_output_id"
-        )
-    for previous, current in zip(ordered, ordered[1:]):
+        raise EdfMergeError("head component (segment_index 0) must have no previous_output_id")
+    for previous, current in zip(ordered, ordered[1:], strict=False):
         if current.previous_output_id != previous.output_id:
             raise EdfMergeError(
                 f"broken component chain at segment_index {current.segment_index}: "
@@ -174,13 +168,9 @@ def _read_and_validate(ordered: list):
         if not path.exists():
             raise EdfMergeError(f"component file missing: {path}")
         try:
-            signals, signal_headers, header = highlevel.read_edf(
-                str(path), digital=True
-            )
+            signals, signal_headers, header = highlevel.read_edf(str(path), digital=True)
         except Exception as exc:  # noqa: BLE001 - unreadable/corrupt segment fails the merge
-            raise EdfMergeError(
-                f"component {path} is unreadable or corrupt: {exc!r}"
-            ) from exc
+            raise EdfMergeError(f"component {path} is unreadable or corrupt: {exc!r}") from exc
 
         signature = _header_signature(signal_headers)
         if reference_signature is None:
@@ -202,9 +192,7 @@ def _read_and_validate(ordered: list):
 def _concatenate(signal_lists: list, n_channels: int) -> list:
     merged: list = []
     for channel in range(n_channels):
-        merged.append(
-            np.concatenate([np.asarray(signals[channel]) for signals in signal_lists])
-        )
+        merged.append(np.concatenate([np.asarray(signals[channel]) for signals in signal_lists]))
     return merged
 
 
@@ -245,24 +233,25 @@ def _verify(temp_path: Path, signal_headers: list, merged_signals: list) -> int:
 
     if len(signals) != len(signal_headers):
         raise EdfMergeError(
-            f"merged artifact channel count {len(signals)} != expected "
-            f"{len(signal_headers)}"
+            f"merged artifact channel count {len(signals)} != expected {len(signal_headers)}"
         )
 
     expected_labels = [_label(sh) for sh in signal_headers]
     actual_labels = [_label(h) for h in headers]
     if actual_labels != expected_labels:
-        raise EdfMergeError(
-            f"merged artifact labels {actual_labels} != expected {expected_labels}"
-        )
+        raise EdfMergeError(f"merged artifact labels {actual_labels} != expected {expected_labels}")
 
     expected_count = int(len(merged_signals[0])) if len(merged_signals) else 0
     actual_count = int(len(signals[0])) if len(signals) else 0
     if actual_count != expected_count:
         raise EdfMergeError(
-            f"merged artifact sample count {actual_count} != expected "
-            f"{expected_count}"
+            f"merged artifact sample count {actual_count} != expected {expected_count}"
         )
+    if any(
+        not np.array_equal(actual, expected)
+        for actual, expected in zip(signals, merged_signals, strict=False)
+    ):
+        raise EdfMergeError("merged artifact changed digital sample values")
     return actual_count
 
 

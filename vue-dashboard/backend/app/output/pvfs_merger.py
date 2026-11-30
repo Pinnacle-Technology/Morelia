@@ -175,10 +175,8 @@ def _ordered_components(request: MergeRequest) -> list:
         )
 
     if ordered[0].previous_output_id is not None:
-        raise PvfsMergeError(
-            "head component (segment_index 0) must have no previous_output_id"
-        )
-    for previous, current in zip(ordered, ordered[1:]):
+        raise PvfsMergeError("head component (segment_index 0) must have no previous_output_id")
+    for previous, current in zip(ordered, ordered[1:], strict=False):
         if current.previous_output_id != previous.output_id:
             raise PvfsMergeError(
                 f"broken component chain at segment_index {current.segment_index}: "
@@ -244,8 +242,7 @@ def _run_merge_worker(paths: list[str], temp_path: Path) -> dict:
     if result is None:
         return {
             "ok": False,
-            "reason": f"pvfs merge worker exited without a result "
-            f"(exitcode={proc.exitcode})",
+            "reason": f"pvfs merge worker exited without a result (exitcode={proc.exitcode})",
         }
     return result
 
@@ -257,15 +254,14 @@ def _merge_worker(queue: mp.Queue, paths: list[str], temp_path: str) -> None:
     released when this process exits, which is what lets the parent publish.
     """
     try:
-        schema, segments, per_segment_counts, device_preferences = _read_and_validate(
-            paths
-        )
+        schema, segments, per_segment_counts, device_preferences = _read_and_validate(paths)
         _write_merged(Path(temp_path), schema, segments, device_preferences)
         sample_count = _verify(
             Path(temp_path),
             schema,
             per_segment_counts,
             [start for start, _segment in segments],
+            segments,
         )
         queue.put(
             {
@@ -297,6 +293,8 @@ class _Schema:
         "units",
         "sample_rate",
         "experiment_start",
+        "timelines",
+        "metadata",
     )
 
     def __init__(
@@ -310,6 +308,8 @@ class _Schema:
         self.units = units
         self.sample_rate = sample_rate
         self.experiment_start = experiment_start
+        self.timelines = []
+        self.metadata = None
 
     def signature(self) -> tuple:
         return (self.channels, self.units, self.sample_rate)
@@ -342,16 +342,17 @@ def _read_and_validate(paths: list[str]):
             rates: list[float] = []
             channel_data: dict[str, list[float]] = {}
             channel_starts: list[float] = []
+            channel_times = []
             for name in channels:
                 idf = reader.open_channel(name)
                 if idf is None:
-                    raise PvfsMergeError(
-                        f"component {path} channel {name!r} could not be opened"
-                    )
+                    raise PvfsMergeError(f"component {path} channel {name!r} could not be opened")
                 info = reader.get_channel_info(name)
                 units.append((getattr(info, "unit", "") or "").strip())
                 rates.append(float(idf.get_data_rate()))
-                channel_start, channel_data[name] = _read_channel(idf)
+                timestamps, channel_data[name] = read_channel_samples(idf)
+                channel_start = idf.get_start_time().to_seconds()
+                channel_times.append(timestamps)
                 channel_starts.append(channel_start)
 
             rate_set = set(rates)
@@ -363,6 +364,10 @@ def _read_and_validate(paths: list[str]):
                 raise PvfsMergeError(
                     f"component {path} has misaligned channel starts {channel_starts}"
                 )
+            if any(times != channel_times[0] for times in channel_times[1:]):
+                raise PvfsMergeError(f"component {path} has misaligned channel timelines")
+            if any(b <= a for a, b in zip(channel_times[0], channel_times[0][1:], strict=False)):
+                raise PvfsMergeError(f"component {path} has overlapping or reversed samples")
             experiment = reader.get_experiment_info()
             if experiment is None or experiment.start_time is None:
                 raise PvfsMergeError(f"component {path} has no experiment start time")
@@ -373,6 +378,7 @@ def _read_and_validate(paths: list[str]):
                 experiment.start_time.to_seconds(),
             )
             prefs = _read_device_preferences(reader)
+            schema.metadata = _merge_metadata(reader)
 
             if reference is None:
                 reference = schema
@@ -388,6 +394,10 @@ def _read_and_validate(paths: list[str]):
                         f"component {path} has incompatible device preferences: "
                         f"{prefs} != {reference_prefs}"
                     )
+                if schema.metadata != reference.metadata:
+                    raise PvfsMergeError(
+                        f"component {path} has incompatible experiment or channel metadata"
+                    )
 
             counts = {len(v) for v in channel_data.values()}
             if len(counts) != 1:
@@ -397,6 +407,7 @@ def _read_and_validate(paths: list[str]):
                 )
             segments.append((channel_starts[0], channel_data))
             per_segment_counts.append(next(iter(counts)))
+            reference.timelines.append(channel_times[0])
 
     assert reference is not None
     return reference, segments, per_segment_counts, (reference_prefs or [])
@@ -417,12 +428,14 @@ def _channel_names(reader) -> tuple[str, ...]:
 
 
 @contextmanager
-def open_pvfs_reader(path):
-    """Open a PVFS recording without saving its catalog during reader cleanup.
-    """
+def open_pvfs_reader(path, *, catalog_only=False):
+    """Open a PVFS recording without saving its catalog during reader cleanup."""
     from pvfs_tools.Core.pvfs_data_file import PvfsDataFile
 
     reader = PvfsDataFile(read_only=True)
+    if catalog_only:
+        # Names and units come from SQLite; opening channels loads every index entry.
+        reader._open_channels = lambda filename: True
     # The installed close method saves the catalog even for read-only readers.
     reader.flush = lambda synchronous=True: None
     try:
@@ -458,8 +471,7 @@ def _exact(handle, offset: int, size: int) -> bytes:
 
 
 def read_channel_samples(channel) -> tuple[list[float], list[float]]:
-    """Read all sample timestamps and values from an already-open PVFS channel.
-    """
+    """Read all sample timestamps and values from an already-open PVFS channel."""
     index = channel._index_file
     data = channel._data_file
     if index is None or data is None:
@@ -597,6 +609,50 @@ def _read_device_preferences(reader) -> list[dict]:
     ]
 
 
+def _merge_metadata(reader):
+    from sqlalchemy import text
+
+    ignored = {
+        "start_time_seconds",
+        "start_time_sub_seconds",
+        "end_time_seconds",
+        "end_time_sub_seconds",
+        "num_channels",
+    }
+    tables = ("experiment_information_table", "experiment_channel_information_table")
+    metadata = {}
+    with reader._database.session() as session:
+        names = session.execute(text("SELECT name FROM sqlite_master WHERE type='table'")).scalars()
+        for name in names:
+            if name in (*tables, "device_preferences_table") or name.startswith("sqlite_"):
+                continue
+            quoted = name.replace('"', '""')
+            if session.execute(text(f'SELECT 1 FROM "{quoted}" LIMIT 1')).first():
+                raise PvfsMergeError(f"PVFS metadata table {name!r} requires a preserving merger")
+        for table in tables:
+            rows = session.execute(text(f'SELECT * FROM "{table}" ORDER BY rowid')).mappings()
+            metadata[table] = [{k: v for k, v in row.items() if k not in ignored} for row in rows]
+    return metadata
+
+
+def _restore_merge_metadata(writer, metadata):
+    from sqlalchemy import text
+
+    with writer._database.session() as session:
+        for table, rows in metadata.items():
+            for row in rows:
+                assignments = ", ".join(
+                    '"' + key.replace('"', '""') + f'" = :v{i}' for i, key in enumerate(row)
+                )
+                values = {f"v{i}": value for i, value in enumerate(row.values())}
+                where = ""
+                if table == "experiment_channel_information_table":
+                    where = " WHERE name = :channel_name"
+                    values["channel_name"] = row["name"]
+                session.execute(text(f'UPDATE "{table}" SET {assignments}{where}'), values)
+        session.commit()
+
+
 # ---------------------------------------------------------------------------
 # Merged-container write (child-process only)
 # ---------------------------------------------------------------------------
@@ -616,9 +672,7 @@ def _write_merged(
     writer = PvfsDataFile()
     try:
         if not writer.create(str(temp_path)):
-            raise PvfsMergeError(
-                f"could not create merged PVFS container at {temp_path}"
-            )
+            raise PvfsMergeError(f"could not create merged PVFS container at {temp_path}")
 
         start_time = HighTime.from_seconds(schema.experiment_start)
         writer.set_experiment_info(
@@ -626,7 +680,7 @@ def _write_merged(
             description="Merged continuation components from Morelia data collection",
             start_time=start_time,
         )
-        for name, unit in zip(schema.channels, schema.units):
+        for name, unit in zip(schema.channels, schema.units, strict=False):
             idf = writer.create_channel(name, data_rate=rate, unit=unit or "uV")
             if idf is None:
                 raise PvfsMergeError(f"failed to create merged PVFS channel {name}")
@@ -634,18 +688,30 @@ def _write_merged(
 
         # Each component retains its source start. This preserves a real recovery
         # gap without manufacturing zero or interpolated samples.
-        for segment_start, segment in segments:
+        for segment_number, (_segment_start, segment) in enumerate(segments):
             n = len(next(iter(segment.values()))) if segment else 0
             if n == 0:
                 continue
-            block_start = HighTime.from_seconds(segment_start)
-            for name in schema.channels:
-                idf = writer._indexed_data_files.get(name)
-                if idf is not None:
-                    idf.append_block(block_start, segment[name])
+            times = schema.timelines[segment_number]
+            boundaries = [0]
+            for index in range(1, n):
+                expected = times[boundaries[-1]] + (index - boundaries[-1]) / rate
+                if not math.isclose(
+                    times[index], expected, rel_tol=0, abs_tol=max(2 * math.ulp(times[index]), 1e-9)
+                ):
+                    boundaries.append(index)
+            boundaries.append(n)
+            for start, end in zip(boundaries, boundaries[1:], strict=False):
+                block_start = HighTime.from_seconds(times[start])
+                for name in schema.channels:
+                    idf = writer._indexed_data_files.get(name)
+                    if idf is not None:
+                        idf.append_block(block_start, segment[name][start:end])
 
         if device_preferences:
             writer.set_device_preferences(device_preferences)
+
+        _restore_merge_metadata(writer, schema.metadata)
 
         for idf in writer._indexed_data_files.values():
             if idf is not None:
@@ -665,6 +731,7 @@ def _verify(
     schema: _Schema,
     per_segment_counts: list[int],
     segment_starts: list[float],
+    segments=None,
 ) -> int:
     """Re-open the merged container and confirm it backs a publish.
 
@@ -674,7 +741,7 @@ def _verify(
     expected_total = sum(per_segment_counts)
     populated_segments = [
         (start, count)
-        for start, count in zip(segment_starts, per_segment_counts)
+        for start, count in zip(segment_starts, per_segment_counts, strict=False)
         if count
     ]
     expected_start = populated_segments[0][0] if populated_segments else None
@@ -684,27 +751,24 @@ def _verify(
         else None
     )
     with open_pvfs_reader(str(temp_path)) as reader:
+        if _merge_metadata(reader) != schema.metadata:
+            raise PvfsMergeError("merged artifact changed experiment or channel metadata")
         channels = _channel_names(reader)
         if channels != schema.channels:
             raise PvfsMergeError(
                 f"merged artifact channels {channels} != expected {schema.channels}"
             )
         experiment = reader.get_experiment_info()
-        if (
-            expected_start is not None
-            and (
-                experiment is None
-                or experiment.start_time is None
-                or experiment.start_time.to_seconds() != expected_start
-            )
+        if expected_start is not None and (
+            experiment is None
+            or experiment.start_time is None
+            or experiment.start_time.to_seconds() != expected_start
         ):
             raise PvfsMergeError("merged artifact experiment start differs from head component")
-        for name, unit in zip(schema.channels, schema.units):
+        for name, unit in zip(schema.channels, schema.units, strict=False):
             idf = reader.open_channel(name)
             if idf is None:
-                raise PvfsMergeError(
-                    f"merged artifact channel {name!r} could not be opened"
-                )
+                raise PvfsMergeError(f"merged artifact channel {name!r} could not be opened")
             actual_rate = float(idf.get_data_rate())
             if actual_rate != schema.sample_rate:
                 raise PvfsMergeError(
@@ -715,19 +779,39 @@ def _verify(
             actual_unit = (getattr(info, "unit", "") or "").strip()
             if actual_unit != unit:
                 raise PvfsMergeError(
-                    f"merged artifact channel {name!r} unit {actual_unit!r} != "
-                    f"expected {unit!r}"
+                    f"merged artifact channel {name!r} unit {actual_unit!r} != expected {unit!r}"
                 )
-            _channel_start, values = _read_channel(idf)
+            times, values = read_channel_samples(idf)
             actual_count = len(values)
             if actual_count != expected_total:
                 raise PvfsMergeError(
                     f"merged artifact channel {name!r} sample count {actual_count} "
                     f"!= expected {expected_total}"
                 )
+            if segments is not None:
+                expected_times = [t for timeline in schema.timelines for t in timeline]
+                expected_values = [v for _, segment in segments for v in segment[name]]
+                if len(times) != len(expected_times) or any(
+                    not math.isclose(a, b, rel_tol=0, abs_tol=max(2 * math.ulp(b), 1e-9))
+                    for a, b in zip(times, expected_times, strict=False)
+                ):
+                    raise PvfsMergeError(f"merged channel {name!r} changed sample timestamps")
+                if any(
+                    not (a == b or math.isnan(a) and math.isnan(b))
+                    for a, b in zip(values, expected_values, strict=False)
+                ):
+                    raise PvfsMergeError(
+                        f"merged channel {name!r} changed sample values or missing positions"
+                    )
+                expected_end = max(expected_times) if expected_times else None
             if expected_start is not None and (
                 idf.get_start_time().to_seconds() != expected_start
-                or idf.get_end_time().to_seconds() != expected_end
+                or not math.isclose(
+                    idf.get_end_time().to_seconds(),
+                    expected_end,
+                    rel_tol=0,
+                    abs_tol=max(2 * math.ulp(expected_end), 1e-9),
+                )
             ):
                 raise PvfsMergeError(
                     f"merged artifact channel {name!r} timeline does not retain component bounds"
@@ -753,9 +837,7 @@ def _temp_path(published_path: Path, finalization_id: str) -> Path:
     )
 
 
-def _failure(
-    temp_path: Path | str | None, reason: str, *, retryable: bool = True
-) -> MergeResult:
+def _failure(temp_path: Path | str | None, reason: str, *, retryable: bool = True) -> MergeResult:
     return MergeResult(
         ok=False,
         temp_path=str(temp_path) if temp_path is not None else None,
