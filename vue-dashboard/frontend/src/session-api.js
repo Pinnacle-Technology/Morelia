@@ -27,7 +27,10 @@ export async function loadSessionCatalog() {
 
   const fleetById = new Map((fleet?.sessions ?? []).map((session) => [String(session.id), session]));
   return {
-    sessions: storedSessions.map((session) => normalizeSession(session, fleetById.get(String(session.id)))),
+    sessions: storedSessions.map((session) => ({
+      ...normalizeSession(session, fleetById.get(String(session.id))),
+      completion: fleetById.get(String(session.id))?.completion ?? session.completion ?? null,
+    })),
     state: fleetResult.status === "fulfilled" ? "live" : "degraded",
     error: fleetResult.status === "fulfilled"
       ? ""
@@ -83,6 +86,7 @@ export function buildTemplateRunPayload({
   notes = "",
   scheduleAt = "",
   durationMinutes,
+  pvfsFinalizationMode = "separate",
   now = new Date(),
 } = {}) {
   if (template?.state !== "ACTIVE") throw new TypeError("The selected template is not ACTIVE.");
@@ -137,6 +141,10 @@ export function buildTemplateRunPayload({
     expected_template_hash: template.registeredHash,
     assignments: runAssignments,
   };
+  if (!["separate", "merge"].includes(pvfsFinalizationMode)) {
+    throw new TypeError("PVFS segment handling must be separate or merge.");
+  }
+  if (pvfsFinalizationMode === "merge") payload.pvfs_finalization_mode = "merge";
   const cleanName = name.trim();
   const cleanExperimentId = experimentId.trim();
   const cleanNotes = notes.trim();
@@ -207,11 +215,21 @@ export async function createTemplateRun(payload, { idempotencyKey, force = false
   });
 }
 
-export async function stopSession(sessionId, { force = false } = {}) {
+export async function stopSession(sessionId, { force = false, signal } = {}) {
   return requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/commands/stop`, {
     method: "POST",
+    signal,
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ force: Boolean(force) }),
+  });
+}
+
+export async function retryFinalization(sessionId, { signal } = {}) {
+  return requestJson(`/api/v1/sessions/${encodeURIComponent(sessionId)}/commands/finalize`, {
+    method: "POST",
+    signal,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({}),
   });
 }
 

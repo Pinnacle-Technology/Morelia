@@ -23,6 +23,7 @@ import SessionTimeline from "../components/SessionTimeline.vue";
 import StatusBadge from "../components/StatusBadge.vue";
 import TabBar from "../components/TabBar.vue";
 import { recoverSession, stopSession } from "../session-api";
+import { shouldObserveCompletion, stopProgress } from "../stop-progress";
 import { sessionTiming, sessionStopExplanation } from "../session-timing";
 import { loadSessionActivity } from "../session-activity-api";
 import { loadSessionDetail } from "../session-detail-api";
@@ -385,6 +386,17 @@ const recoveryOutputs = computed(() =>
     .filter((sink) => sink.output?.component_count > 1)
     .map((sink) => ({ sinkId: sink.sink_id, ...sink.output })),
 );
+watch(detail, (snapshot) => {
+  if (shouldObserveCompletion({ ...snapshot?.session, completion: snapshot?.completion })) {
+    stopProgress.observe(props.sessionId, snapshot?.completion);
+  }
+});
+watch(() => stopProgress.state.active, (active) => {
+  if (!active && stopProgress.state.phase === "ready" && stopProgress.state.sessionId === String(props.sessionId)
+      && detail.value?.completion?.phase !== "ready") {
+    refreshDetail({ silent: true });
+  }
+});
 // Once clean-shutdown proof is missing, later retries commonly fail with
 // RuntimeNotTracked because the ambiguous stop already tore down the host.
 // Those retries must not hide the force-stop escape hatch while the session is
@@ -830,10 +842,10 @@ onMounted(() => {
     onChange: onActivitySnapshot,
   });
   eventStream.start();
-  // Completed sessions only change through this page's
-  // own commands, which refetch directly — no need to poll those.
+  // Recording completion can continue after acquisition ends.
   pollTimer = setInterval(() => {
-    if (isRunningLifecycle(lifecycle.value) || ["Scheduled", "Unknown"].includes(lifecycle.value)) {
+    if (isRunningLifecycle(lifecycle.value) || ["Scheduled", "Unknown"].includes(lifecycle.value)
+      || shouldObserveCompletion({ completion: detail.value?.completion })) {
       refreshDetail({ silent: true });
     }
   }, DETAIL_POLL_MS);
@@ -893,7 +905,7 @@ function openStopDialog() {
 
 function confirmStop() {
   return runLifecycleCommand(
-    () => stopSession(props.sessionId),
+    () => stopProgress.run(props.sessionId, (options) => stopSession(props.sessionId, options)),
     { optimisticLifecycle: "Stopping" },
   );
 }
@@ -905,7 +917,7 @@ function openForceStopDialog() {
 
 function confirmForceStop() {
   return runLifecycleCommand(
-    () => stopSession(props.sessionId, { force: true }),
+    () => stopProgress.run(props.sessionId, (options) => stopSession(props.sessionId, { ...options, force: true })),
     { optimisticLifecycle: "Stopping" },
   );
 }
@@ -1034,6 +1046,11 @@ const tabTones = computed(() => ({
         <p v-if="stopExplanation">{{ stopExplanation }}</p>
       </div>
       <div class="detail-actions">
+        <BaseButton
+          v-if="detail?.completion"
+          variant="secondary"
+          @click="stopProgress.open(props.sessionId, detail.completion)"
+        >Recording completion</BaseButton>
         <BaseButton
           v-if="sourceTemplateRunnable"
           variant="primary"
@@ -1372,7 +1389,12 @@ const tabTones = computed(() => ({
                     <div><dt>Known sample loss</dt><dd>{{ formatCount(output.sample_loss) }}</dd></div>
                   </dl>
                 </div>
-                <div v-if="output.canonical_path" class="canonical-output">
+                <div v-if="output.files?.length" class="canonical-output">
+                  <span>{{ output.validation_scope === 'catalog' ? 'Catalog finalized' : 'Combined recording' }}</span>
+                  <code v-for="file in output.files" :key="file.path">{{ file.path }}</code>
+                  <small v-if="output.validation_scope === 'catalog'">Catalog attachment checked. Samples were not individually audited.</small>
+                </div>
+                <div v-else-if="output.canonical_path" class="canonical-output">
                   <span>Canonical {{ output.verified ? "verified" : "recorded" }} file</span>
                   <code>{{ output.canonical_path }}</code>
                   <small v-if="output.sink_type === 'pvfs' && output.verified">

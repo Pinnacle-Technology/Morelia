@@ -12,6 +12,8 @@ import OverviewPage from "./pages/OverviewPage.vue";
 import SessionDetailPage from "./pages/SessionDetailPage.vue";
 import SessionsPage from "./pages/SessionsPage.vue";
 import StartRunDialog from "./components/StartRunDialog.vue";
+import StopProgressDialog from "./components/StopProgressDialog.vue";
+import { shouldObserveCompletion, stopProgress } from "./stop-progress";
 import SystemHealthPage from "./pages/SystemHealthPage.vue";
 import TemplatesPage from "./pages/TemplatesPage.vue";
 import { parseHash, toHash } from "./navigation-utils";
@@ -49,6 +51,17 @@ const {
 const selectedSession = computed(() =>
   sessionCatalog.value.find((session) => session.id === selectedSessionId.value),
 );
+
+watch(sessionCatalog, (sessions) => {
+  const stopping = sessions.find(shouldObserveCompletion);
+  if (stopping) stopProgress.observe(stopping.id, stopping.completion);
+});
+const startBlockedReason = computed(() => {
+  const blocked = sessionCatalog.value.find((session) => session.completion?.start_blocked === true);
+  return blocked || (stopProgress.state.active && stopProgress.state.startBlocked === true)
+    ? "Finish recording recovery and verification for the previous experiment before starting another run."
+    : "";
+});
 
 function changeTab(tab) {
   activeTab.value = tab;
@@ -130,13 +143,29 @@ function applyHash() {
   templateView.value = route.templateView;
 }
 
+function reviewStopProgress() {
+  const id = stopProgress.state.sessionId;
+  stopProgress.dismiss();
+  activeTab.value = "sessions";
+  openSession(id);
+}
+
+watch(() => stopProgress.state.active && stopProgress.state.phase === "ready" && !stopProgress.state.reviewingReady, (finished) => {
+  if (finished) {
+    reviewStopProgress();
+    refreshSessionCatalog({ silent: true });
+  }
+});
+
 onMounted(() => {
+  stopProgress.restore();
   if (!window.location.hash) syncHash();
   window.addEventListener("hashchange", applyHash);
   window.addEventListener("popstate", applyHash);
 });
 
 onBeforeUnmount(() => {
+  stopProgress.dispose();
   window.removeEventListener("hashchange", applyHash);
   window.removeEventListener("popstate", applyHash);
 });
@@ -226,10 +255,19 @@ onBeforeUnmount(() => {
       v-if="templateView === 'run' && selectedTemplateId"
       :key="selectedTemplateId"
       :template-id="selectedTemplateId"
+      :start-blocked-reason="startBlockedReason"
       @cancel="openTemplate(selectedTemplateId, 'detail')"
       @created="openCreatedSession"
       @open-session="openSession"
       @template-stale="openTemplate($event, 'detail')"
+    />
+    <StopProgressDialog
+      v-if="stopProgress.state.active"
+      :progress="stopProgress.state"
+      @done="stopProgress.dismiss(); refreshSessionCatalog({ silent: true })"
+      @review="reviewStopProgress"
+      @check="stopProgress.check"
+      @retry-recovery="stopProgress.retryRecovery"
     />
   </div>
 </template>

@@ -4,9 +4,39 @@ import {
   loadSessionCatalog,
   loadSessionNameSuggestion,
   stopSession,
+  retryFinalization,
 } from "./session-api";
 
-afterEach(() => vi.restoreAllMocks());
+afterEach(() => {
+  vi.useRealTimers();
+  vi.restoreAllMocks();
+});
+
+it("retains authoritative completion on completed catalog rows", async () => {
+  const completion = { id: 3, phase: "recovering", start_blocked: true };
+  vi.stubGlobal("fetch", vi.fn(async (url) => ({ ok: true, json: async () => url.endsWith("/sessions/")
+    ? [{ id: 7, status: "completed", device_flows: [] }]
+    : { sessions: [{ id: 7, completion }] } })));
+  expect((await loadSessionCatalog()).sessions[0]).toMatchObject({ lifecycle: "Completed", completion });
+});
+
+it("retains stored completion if the overview is unavailable", async () => {
+  const completion = { id: 3, phase: "attention", start_blocked: true };
+  vi.stubGlobal("fetch", vi.fn(async (url) => {
+    if (!url.endsWith("/sessions/")) throw new Error("offline");
+    return { ok: true, json: async () => [{ id: 7, status: "completed", device_flows: [], completion }] };
+  }));
+  expect((await loadSessionCatalog()).sessions[0].completion).toEqual(completion);
+});
+
+it("requests explicit finalization recovery independently of Stop", async () => {
+  const completion = { id: 3, phase: "recovering" };
+  const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ completion }) }));
+  const signal = new AbortController().signal;
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(retryFinalization("7/8", { signal })).resolves.toEqual({ completion });
+  expect(fetchMock).toHaveBeenCalledWith("/api/v1/sessions/7%2F8/commands/finalize", expect.objectContaining({ method: "POST", body: "{}", signal }));
+});
 
 it("maps overview incident context into the attention card model", async () => {
   vi.stubGlobal("fetch", vi.fn(async (url) => ({

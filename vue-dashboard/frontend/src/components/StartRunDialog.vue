@@ -53,6 +53,7 @@ import {
 
 const props = defineProps({
   templateId: { type: String, required: true },
+  startBlockedReason: { type: String, default: "" },
 });
 const emit = defineEmits(["cancel", "created", "open-session", "template-stale"]);
 
@@ -71,6 +72,7 @@ const stale = ref(false);
 const name = ref("");
 const experimentId = ref("");
 const notes = ref("");
+const pvfsFinalizationMode = ref("separate");
 const runMode = ref("start");
 // Enable only after the durable runtime deadline and reconciliation are integrated.
 const durationMinutes = ref(30);
@@ -453,6 +455,7 @@ const durationError = computed(() => {
 
 const submitDisabled = computed(
   () =>
+    Boolean(props.startBlockedReason) ||
     loadState.value !== "ready" ||
     submitting.value ||
     stale.value ||
@@ -467,6 +470,7 @@ const submitDisabled = computed(
 // deal with first rather than by how the checks happen to be written.
 const blockedReason = computed(() => {
   if (!submitDisabled.value || loadState.value !== "ready" || submitting.value) return "";
+  if (props.startBlockedReason) return props.startBlockedReason;
   if (stale.value) return "";
   if (unassignedCount.value) {
     return `Assign a device to ${unassignedCount.value} more stream${unassignedCount.value === 1 ? "" : "s"}.`;
@@ -738,6 +742,7 @@ function payload() {
     name: name.value,
     experimentId: experimentId.value,
     notes: notes.value,
+    pvfsFinalizationMode: pvfsFinalizationMode.value,
     scheduleAt: runMode.value === "schedule" ? scheduleAt.value : "",
     durationMinutes: runMode.value === "timed" ? durationMinutes.value : undefined,
   });
@@ -887,6 +892,14 @@ watch(() => props.templateId, load);
               <label class="field field--wide">
                 <span>Notes (optional)</span>
                 <textarea v-model="notes" placeholder="Add a note for this run…" />
+              </label>
+              <label v-if="flows.some(flow => flow.sinks?.some(sink => sink.sink_type === 'pvfs'))" class="field field--wide">
+                <span>PVFS continuation segments</span>
+                <select v-model="pvfsFinalizationMode" aria-label="PVFS continuation segments">
+                  <option value="separate">Keep separate files (default)</option>
+                  <option value="merge">Combine into one file</option>
+                </select>
+                <small>Each file receives its recording metadata. Combining segments takes additional processing.</small>
               </label>
             </div>
           </section>

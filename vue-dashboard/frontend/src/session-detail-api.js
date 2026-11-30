@@ -2,12 +2,12 @@ import { requestJson } from "./api-client";
 
 const COLLECTION_FIELDS = ["runtimes", "operations", "incidents", "gaps", "sinks"];
 
-export async function loadSessionDetail(sessionId) {
+export async function loadSessionDetail(sessionId, { signal } = {}) {
   if (typeof sessionId !== "number" && typeof sessionId !== "string") {
     throw new TypeError("A numeric or string session id is required.");
   }
 
-  const response = await requestJson(`/api/v1/sessions/${encodeURIComponent(String(sessionId))}/status`);
+  const response = await requestJson(`/api/v1/sessions/${encodeURIComponent(String(sessionId))}/status`, { signal });
   return normalizeSessionDetail(response);
 }
 

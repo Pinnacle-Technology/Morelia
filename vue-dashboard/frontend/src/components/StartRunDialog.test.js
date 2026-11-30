@@ -39,6 +39,13 @@ const RESOLVED = [
 
 const startRunSource = readFileSync(new URL("./StartRunDialog.vue", import.meta.url), "utf8");
 
+it("defaults PVFS segments to separate and sends an explicit merge preference", () => {
+  const inputs = { template: ACTIVE_TEMPLATE, assignments: RESOLVED };
+  expect(buildTemplateRunPayload(inputs).pvfs_finalization_mode).toBeUndefined();
+  expect(buildTemplateRunPayload({ ...inputs, pvfsFinalizationMode: "merge" }).pvfs_finalization_mode).toBe("merge");
+  expect(() => buildTemplateRunPayload({ ...inputs, pvfsFinalizationMode: "other" })).toThrow(/segment handling/i);
+});
+
 describe("timed immediate payload", () => {
   it("converts whole minutes once and includes them in the retry fingerprint", () => {
     const inputs = { template: ACTIVE_TEMPLATE, assignments: RESOLVED };
