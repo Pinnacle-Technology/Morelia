@@ -46,7 +46,7 @@ it("defaults PVFS segments to separate and sends an explicit merge preference", 
   expect(() => buildTemplateRunPayload({ ...inputs, pvfsFinalizationMode: "other" })).toThrow(/segment handling/i);
 });
 
-describe("timed immediate payload", () => {
+describe("run duration", () => {
   it("converts whole minutes once and includes them in the retry fingerprint", () => {
     const inputs = { template: ACTIVE_TEMPLATE, assignments: RESOLVED };
     const timed = buildTemplateRunPayload({ ...inputs, durationMinutes: "30" });
@@ -61,10 +61,41 @@ describe("timed immediate payload", () => {
       .toThrow(/whole minutes/i);
   });
 
-  it("rejects a duration combined with scheduling", () => {
-    expect(() => buildTemplateRunPayload({ template: ACTIVE_TEMPLATE, assignments: RESOLVED,
-      durationMinutes: 30, scheduleAt: "2030-01-01T00:00:00Z",
-    })).toThrow(/scheduled runs cannot/i);
+  it("submits the selected start instant and duration together", () => {
+    const payload = buildTemplateRunPayload({
+      template: ACTIVE_TEMPLATE,
+      assignments: RESOLVED,
+      scheduleAt: "2026-11-24T10:00:00-06:00",
+      durationMinutes: "30",
+      now: new Date("2026-11-23T12:00:00Z"),
+    });
+    expect(payload.execution).toEqual({
+      mode: "scheduled",
+      start_at: "2026-11-24T16:00:00.000Z",
+      device_grace_seconds: 120,
+      duration_seconds: 1800,
+    });
+  });
+});
+
+describe("scheduled device wait", () => {
+  const inputs = {
+    template: ACTIVE_TEMPLATE, assignments: RESOLVED,
+    scheduleAt: "2030-01-01T10:00:00Z", now: new Date("2029-01-01T00:00:00Z"),
+  };
+
+  it.each([[0, 0], ["3", 180], [1441, 86460]])("stores %s minutes as %i seconds", (minutes, seconds) => {
+    expect(buildTemplateRunPayload({ ...inputs, deviceGraceMinutes: minutes }).execution.device_grace_seconds)
+      .toBe(seconds);
+  });
+
+  it.each(["", "1.5", "1e2", null, true, -1])("requires nonnegative whole minutes (%s)", (minutes) => {
+    expect(() => buildTemplateRunPayload({ ...inputs, deviceGraceMinutes: minutes })).toThrow(/device wait/i);
+  });
+
+  it("omits the wait when switching back to an immediate run", () => {
+    expect(buildTemplateRunPayload({ ...inputs, scheduleAt: "", deviceGraceMinutes: "" }).execution)
+      .toEqual({ mode: "immediate" });
   });
 });
 
@@ -253,6 +284,7 @@ describe("compact template-run payload", () => {
     expect(payload.execution).toEqual({
       mode: "scheduled",
       start_at: "2026-08-05T09:30:00.000Z",
+      device_grace_seconds: 120,
     });
   });
 });

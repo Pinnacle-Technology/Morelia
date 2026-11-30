@@ -9,6 +9,28 @@ const recorded = (first = start, last = "2026-09-23T12:00:15Z") => [
 const run = { lifecycle: "Active", durationSeconds: 60, startedAt: start, recordingBounds: recorded() };
 
 describe("recorded span and display countdown", () => {
+  it("counts a scheduled run from the first data even when dispatch is late", () => {
+    const scheduled = {
+      lifecycle: "Scheduled",
+      scheduledTime: "2026-09-23T10:00:00Z",
+      durationSeconds: 30 * 60,
+      startedAt: null,
+      recordingBounds: [],
+    };
+    const dispatch = Date.parse("2026-09-23T10:01:00Z");
+    expect(sessionTiming(scheduled, dispatch)).toMatchObject({
+      limitLabel: "0h 30m 00s", remainingLabel: "Waiting for scheduled start",
+      recordedLabel: "Waiting for scheduled start", deadlineMs: null,
+    });
+    expect(sessionTiming({ ...scheduled, lifecycle: "Starting" }, dispatch)).toMatchObject({
+      remainingLabel: "Waiting for data", deadlineMs: null,
+    });
+    const active = { ...scheduled, lifecycle: "Active", startedAt: "2026-09-23T10:02:00Z" };
+    expect(sessionTiming(active, Date.parse("2026-09-23T10:30:00Z"))).toMatchObject({
+      remainingLabel: "0h 02m 00s", deadlineMs: Date.parse("2026-09-23T10:32:00Z"),
+    });
+  });
+
   it("starts the countdown on arrival while recording can still be pending", () => {
     expect(sessionTiming({ ...run, recordingBounds: [] }, at(20)))
       .toMatchObject({ remainingLabel: "0h 00m 40s", recordedLabel: "Waiting for recording" });

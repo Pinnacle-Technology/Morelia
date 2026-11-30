@@ -24,7 +24,7 @@ import StatusBadge from "../components/StatusBadge.vue";
 import TabBar from "../components/TabBar.vue";
 import { recoverSession, stopSession } from "../session-api";
 import { shouldObserveCompletion, stopProgress } from "../stop-progress";
-import { sessionTiming, sessionStopExplanation } from "../session-timing";
+import { formatDuration, sessionTiming, sessionStopExplanation } from "../session-timing";
 import { loadSessionActivity } from "../session-activity-api";
 import { loadSessionDetail } from "../session-detail-api";
 import {
@@ -34,7 +34,7 @@ import {
 } from "../session-events";
 import { createSessionNote, loadSessionNotes, updateSessionNote } from "../session-notes-api";
 import { buildActivityTimeline, buildSessionTimeline, formatGapWindow as displayGapWindow } from "../session-timeline";
-import { formatCentralTimestamp } from "../datetime";
+import { formatCentralTimestamp, timestampMs } from "../datetime";
 import { deriveRecoveryPresentation } from "../recovery-presentation";
 import {
   deriveFlowStatus,
@@ -157,6 +157,11 @@ const lifecycle = computed(() => {
     : current;
 });
 const timing = computed(() => sessionTiming({ ...view.value, lifecycle: lifecycle.value }, timingNow.value));
+const deviceWaitDeadline = computed(() => {
+  const start = timestampMs(view.value.scheduledTime);
+  if (lifecycle.value !== "Scheduled" || start === null) return null;
+  return start + (view.value.deviceGraceSeconds ?? 0) * 1000;
+});
 const stopExplanation = computed(() => sessionStopExplanation(view.value, detail.value?.operations));
 const showSessionHealth = computed(() => !["Starting", "Stopping"].includes(lifecycle.value));
 
@@ -1095,6 +1100,11 @@ const tabTones = computed(() => ({
               <div v-if="timing.lastSampleAt !== null"><dt>Last confirmed sample</dt><dd>{{ formatTimestamp(timing.lastSampleAt) }}</dd></div>
               <div v-if="timing.timed"><dt>Time remaining</dt><dd>{{ timing.remainingLabel }}</dd></div>
               <div v-if="view.scheduledTime"><dt>Scheduled start</dt><dd>{{ formatTimestamp(view.scheduledTime) }}</dd></div>
+              <template v-if="deviceWaitDeadline !== null">
+                <div><dt>Device wait limit</dt><dd>{{ view.deviceGraceSeconds ? formatDuration(view.deviceGraceSeconds) : "0 minutes (cancel immediately)" }}</dd></div>
+                <div><dt>Device wait deadline</dt><dd>{{ formatTimestamp(deviceWaitDeadline) }}</dd></div>
+                <div v-if="view.waitingForDevice === true"><dt>Device availability</dt><dd>Waiting for a compatible device</dd></div>
+              </template>
               <div v-if="view.fallbackPolicy"><dt>Device policy</dt><dd>{{ formatStatus(view.fallbackPolicy) }}</dd></div>
               <div v-if="view.cancellation"><dt>Cancellation</dt><dd>{{ view.cancellation.detail ?? view.cancellation.code }}</dd></div>
             </dl>

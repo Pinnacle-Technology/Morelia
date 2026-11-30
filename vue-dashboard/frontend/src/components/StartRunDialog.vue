@@ -19,11 +19,14 @@ import FolderPickerDialog from "./FolderPickerDialog.vue";
 import GuardedDialog from "./GuardedDialog.vue";
 import StatusBadge from "./StatusBadge.vue";
 import {
+  DEFAULT_DEVICE_GRACE_MINUTES,
   buildTemplateRunPayload,
   composeSinkLocation,
   createTemplateRun,
+  deviceGraceSecondsFromMinutes,
   isFileSink,
   loadSessionNameSuggestion,
+  parseScheduledStart,
   templateRevisionChanged,
 } from "../session-api";
 import {
@@ -73,10 +76,17 @@ const name = ref("");
 const experimentId = ref("");
 const notes = ref("");
 const pvfsFinalizationMode = ref("separate");
-const runMode = ref("start");
-// Enable only after the durable runtime deadline and reconciliation are integrated.
+const startMode = ref("now");
+const stopMode = ref("manual");
+const isScheduled = computed(() => startMode.value === "scheduled");
 const durationMinutes = ref(30);
+const deviceGraceMinutes = ref(DEFAULT_DEVICE_GRACE_MINUTES);
 const scheduleAt = ref("");
+const scheduleNow = ref(Date.now());
+const scheduleFormatter = new Intl.DateTimeFormat(undefined, {
+  year: "numeric", month: "short", day: "numeric",
+  hour: "numeric", minute: "2-digit", timeZoneName: "short",
+});
 const requestIdentity = ref({ fingerprint: "", key: "" });
 
 // Device discovery is a live serial scan, so the assignment step gets an
@@ -218,12 +228,12 @@ function candidateDevices(flowIndex) {
     flowIndex,
     assignments: assignments.value,
     deviceType: requiredDeviceType(flowIndex),
-    scheduled: runMode.value === "schedule",
+    scheduled: isScheduled.value,
   }).sort((a, b) => rank(b) - rank(a));
 }
 
 function isPreferenceSelectable(device, flowIndex) {
-  if (runMode.value !== "schedule") {
+  if (!isScheduled.value) {
     return (
       isDeviceSelectable(device) &&
       device.availability === "available" &&
@@ -236,7 +246,7 @@ function isPreferenceSelectable(device, flowIndex) {
 function annotateFor(flowIndex) {
   return (device) => {
     if (!matchesFlowTemplate(device, flowIndex)) {
-      if (runMode.value === "schedule") {
+      if (isScheduled.value) {
         return "Template settings will be applied at the scheduled start";
       }
       return "Configuration does not match the required device template";
@@ -254,7 +264,7 @@ function configureLabelFor(flowIndex) {
   return (device) => {
     if (device.status === "unconfigured") return "Configure";
     if (
-      runMode.value !== "schedule" &&
+      !isScheduled.value &&
       device.configId != null &&
       device.status === "free" &&
       !matchesFlowTemplate(device, flowIndex)
@@ -431,7 +441,7 @@ function applySuggestedLocation() {
 
 function assignmentReadyForMode(assignment) {
   if (!assignment?.deviceConfigId) return false;
-  if (runMode.value === "schedule") return true;
+  if (isScheduled.value) return true;
   const device = deviceFor(assignment.deviceConfigId);
   return Boolean(device) && isPreferenceSelectable(device, assignment.flowIndex);
 }
@@ -442,15 +452,48 @@ const unassignedCount = computed(
 const unresolvedSinkCount = computed(
   () => assignments.value.filter((assignment) => !flowSinksResolved(assignment.flowIndex)).length,
 );
-const scheduleIncomplete = computed(() => runMode.value === "schedule" && !scheduleAt.value);
-const durationError = computed(() => {
-  if (runMode.value !== "timed") return "";
+const scheduledStart = computed(() => {
+  if (!isScheduled.value) return { date: undefined, error: "" };
+  if (!scheduleAt.value) return { error: "Pick a start time to schedule this run." };
   try {
-    durationSecondsFromMinutes(durationMinutes.value);
+    return { date: parseScheduledStart(scheduleAt.value, new Date(scheduleNow.value)), error: "" };
+  } catch (error) {
+    return { error: error.message };
+  }
+});
+const maxTimingMinutes = computed(() => Math.floor(maxDurationSeconds(scheduledStart.value.date) / 60));
+const deviceGraceError = computed(() => {
+  if (!isScheduled.value) return "";
+  try {
+    deviceGraceSecondsFromMinutes(deviceGraceMinutes.value, scheduledStart.value.date);
     return "";
   } catch (error) {
     return error.message;
   }
+});
+const durationError = computed(() => {
+  if (stopMode.value !== "duration") return "";
+  try {
+    durationSecondsFromMinutes(durationMinutes.value, scheduledStart.value.date);
+    return "";
+  } catch (error) {
+    return error.message;
+  }
+});
+
+const timingSummary = computed(() => {
+  if (scheduledStart.value.error || deviceGraceError.value || durationError.value) return "";
+  const start = isScheduled.value
+    ? `Scheduled for ${scheduleFormatter.format(scheduledStart.value.date)}.`
+    : "Starts now.";
+  const stop = stopMode.value === "duration"
+    ? `Stops ${durationMinutes.value} ${Number(durationMinutes.value) === 1 ? "minute" : "minutes"} after the first data arrives.`
+    : "Runs until you stop it.";
+  if (!isScheduled.value) return `${start} ${stop}`;
+  const minutes = Number(deviceGraceMinutes.value);
+  const wait = minutes === 0 ? "Cancels immediately if no device is available."
+    : `Waits up to ${minutes} ${minutes === 1 ? "minute" : "minutes"} for a device.`;
+  return `${start} ${wait} ${stop}`;
 });
 
 const submitDisabled = computed(
@@ -463,7 +506,7 @@ const submitDisabled = computed(
     unassignedCount.value > 0 ||
     unresolvedSinkCount.value > 0 ||
     Boolean(folderValidationError.value) ||
-    scheduleIncomplete.value || Boolean(durationError.value),
+    Boolean(scheduledStart.value.error || deviceGraceError.value || durationError.value),
 );
 
 // Why Start is disabled, in the operator's terms, ordered by what they should
@@ -477,14 +520,15 @@ const blockedReason = computed(() => {
   }
   if (unresolvedSinkCount.value) return "Every file sink needs a folder and a filename.";
   if (folderValidationError.value) return folderValidationError.value;
-  if (scheduleIncomplete.value) return "Pick a start time to schedule this run.";
+  if (scheduledStart.value.error) return scheduledStart.value.error;
+  if (deviceGraceError.value) return deviceGraceError.value;
   if (durationError.value) return durationError.value;
   return "";
 });
 
 const submitLabel = computed(() => {
   if (submitState.value === "creating") return "Creating session…";
-  if (runMode.value === "schedule") return "Schedule session";
+  if (isScheduled.value) return "Schedule session";
   return "Start session";
 });
 
@@ -743,8 +787,9 @@ function payload() {
     experimentId: experimentId.value,
     notes: notes.value,
     pvfsFinalizationMode: pvfsFinalizationMode.value,
-    scheduleAt: runMode.value === "schedule" ? scheduleAt.value : "",
-    durationMinutes: runMode.value === "timed" ? durationMinutes.value : undefined,
+    scheduleAt: isScheduled.value ? scheduleAt.value : "",
+    deviceGraceMinutes: isScheduled.value ? deviceGraceMinutes.value : undefined,
+    durationMinutes: stopMode.value === "duration" ? durationMinutes.value : undefined,
   });
 }
 
@@ -840,6 +885,12 @@ onMounted(() => {
   window.addEventListener("keydown", onKeydown);
 });
 onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
+watch(isScheduled, (scheduled, _, onCleanup) => {
+  if (!scheduled) return;
+  scheduleNow.value = Date.now();
+  const timer = window.setInterval(() => { scheduleNow.value = Date.now(); }, 1000);
+  onCleanup(() => window.clearInterval(timer));
+});
 watch(() => props.templateId, load);
 </script>
 
@@ -1026,25 +1077,32 @@ watch(() => props.templateId, load);
           </section>
 
           <section class="run-section">
-            <div class="section-heading"><div><span class="section-kicker">Timing</span><h3>Create and start</h3></div></div>
+            <div class="section-heading"><h3>Run timing</h3></div>
             <fieldset class="run-mode">
-              <label><input v-model="runMode" type="radio" value="start" /><span><strong>Start now</strong><small>Validate and start this run in one request.</small></span></label>
-              <label><input v-model="runMode" type="radio" value="timed" /><span><strong>Run now for a duration</strong><small>Stop automatically after the first data arrival starts the timer.</small></span></label>
-              <label><input v-model="runMode" type="radio" value="schedule" /><span><strong>Schedule for later</strong><small>Save one future run without claiming hardware now.</small></span></label>
+              <legend>Start</legend>
+              <label><input v-model="startMode" type="radio" name="run-start-mode" value="now" />Start now</label>
+              <label><input v-model="startMode" type="radio" name="run-start-mode" value="scheduled" />Schedule for later</label>
             </fieldset>
-            <label v-if="runMode === 'timed'" class="field schedule-field">
+            <label v-if="isScheduled" class="field schedule-field">
+              <span>Scheduled start ({{ scheduleFormatter.resolvedOptions().timeZone }})</span>
+              <input v-model="scheduleAt" type="datetime-local" :aria-invalid="Boolean(scheduledStart.error)" aria-describedby="run-schedule-hint" />
+              <small id="run-schedule-hint">{{ scheduledStart.error || 'The scheduler applies the template settings to a free device of the required type.' }}</small>
+            </label>
+            <label v-if="isScheduled" class="field schedule-field">
+              <span>Device wait after scheduled start (minutes)</span>
+              <input v-model="deviceGraceMinutes" type="number" min="0" :max="maxTimingMinutes" step="1" :aria-invalid="Boolean(deviceGraceError)" aria-describedby="run-device-wait-hint" />
+              <small id="run-device-wait-hint">{{ deviceGraceError || 'If a compatible device stays unavailable, the scheduler cancels the run when this wait ends. Enter 0 to cancel immediately.' }}</small>
+            </label>
+            <fieldset class="run-mode">
+              <legend>Stop</legend>
+              <label><input v-model="stopMode" type="radio" name="run-stop-mode" value="manual" />Stop manually</label>
+              <label><input v-model="stopMode" type="radio" name="run-stop-mode" value="duration" />Stop after a duration</label>
+            </fieldset>
+            <label v-if="stopMode === 'duration'" class="field schedule-field">
               <span>Run duration (minutes)</span>
-              <input v-model="durationMinutes" type="number" min="1" :max="Math.floor(maxDurationSeconds() / 60)" step="1" :aria-invalid="Boolean(durationError)" aria-describedby="run-duration-hint" />
-              <small id="run-duration-hint">{{ durationError || 'Whole minutes. The timer continues during data gaps. You can stop at any time.' }}</small>
+              <input v-model="durationMinutes" type="number" min="1" :max="maxTimingMinutes" step="1" :aria-invalid="Boolean(durationError)" aria-describedby="run-duration-hint" />
+              <small id="run-duration-hint">{{ durationError || 'Enter whole minutes. The timer starts when the first data arrives and continues during data gaps. You can stop early.' }}</small>
             </label>
-            <label v-if="runMode === 'schedule'" class="field schedule-field">
-              <span>Scheduled start</span>
-              <input v-model="scheduleAt" type="datetime-local" />
-            </label>
-            <fieldset v-if="runMode === 'schedule'" class="run-mode">
-              <legend>Device availability at start time</legend>
-              <p>The scheduler uses a free, available device of the required type and applies this template's settings before starting. If no same-type device exists, it cancels the run.</p>
-            </fieldset>
           </section>
 
           <div v-if="submitError" class="form-notice" role="alert">
@@ -1068,6 +1126,7 @@ watch(() => props.templateId, load);
 
       <footer>
         <div class="run-footer__messages">
+          <p v-if="loadState === 'ready' && timingSummary" class="run-footnote">{{ timingSummary }}</p>
           <div v-if="blockedReason" class="run-footer__warning" role="alert">
             <AlertTriangle :size="16" />
             <span>{{ blockedReason }}</span>
@@ -1389,10 +1448,17 @@ watch(() => props.templateId, load);
 }
 .run-mode {
   display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
+  grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
   padding: 0;
   border: 0;
+}
+.run-mode ~ .run-mode {
+  margin-top: var(--space-4);
+}
+.run-mode legend {
+  margin-bottom: var(--space-2);
+  font-weight: 600;
 }
 .run-mode label {
   display: flex;
@@ -1411,14 +1477,6 @@ watch(() => props.templateId, load);
 .run-mode input {
   margin-top: 0.18rem;
   accent-color: var(--accent);
-}
-.run-mode span {
-  display: grid;
-  gap: var(--space-1);
-}
-.run-mode small {
-  color: var(--muted);
-  font-size: var(--fs-xs);
 }
 .schedule-field {
   max-width: 24rem;

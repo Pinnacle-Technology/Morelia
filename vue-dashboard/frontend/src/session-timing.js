@@ -48,17 +48,22 @@ export function sessionTiming(session, now = Date.now()) {
   const lastSample = bounds.length ? Math.max(...bounds.map((bound) => bound.last)) : null;
   const duration = session?.durationSeconds;
   const timed = Number.isSafeInteger(duration) && duration > 0 && duration <= maxDurationSeconds(started ?? now);
-  const terminal = ["completed", "cancelled", "stopped"].includes(String(session?.lifecycle ?? "").toLowerCase());
-  const stopping = String(session?.lifecycle ?? "").toLowerCase() === "stopping";
-  const deadline = started !== null && timed ? started + duration * 1000 : null; //Calculate everything in miliseconds
+  const lifecycle = String(session?.lifecycle ?? "").toLowerCase();
+  const terminal = ["completed", "cancelled", "stopped"].includes(lifecycle);
+  const stopping = lifecycle === "stopping";
+  let beforeDataLabel = "Waiting for data";
+  if (lifecycle === "scheduled") {
+    beforeDataLabel = session.waitingForDevice === true ? "Waiting for a compatible device" : "Waiting for scheduled start";
+  }
+  const deadline = started !== null && timed ? started + duration * 1000 : null;
   const recordedSeconds = firstSample !== null && lastSample !== null
     ? (lastSample - firstSample) / 1000 : null;
   const remainingSeconds = deadline !== null && !terminal && !stopping
     ? Math.max(0, Math.ceil((deadline - now) / 1000)) : null;
   const recordedLabel = recordedSeconds !== null ? formatDuration(recordedSeconds)
-    : timed && !terminal && !session?.recordingBounds?.length ? (started === null ? "Waiting for data" : "Waiting for recording") : "Recording timing unavailable";
+    : timed && !terminal && !session?.recordingBounds?.length ? (started === null ? beforeDataLabel : "Waiting for recording") : "Recording timing unavailable";
   const remainingLabel = !timed ? null : terminal ? "Run ended" : stopping ? "Stopping"
-    : started === null ? "Waiting for data"
+    : started === null ? beforeDataLabel
       : remainingSeconds === 0 ? "Duration reached; awaiting stop confirmation" : formatDuration(remainingSeconds);
   return {
     timed, // true for a valid duration limit; false for an unlimited/invalid duration.

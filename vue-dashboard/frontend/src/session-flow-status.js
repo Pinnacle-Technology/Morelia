@@ -47,7 +47,7 @@ const RESTING_HEADLINE = { Unknown: "Loading status…" };
 const RESTING_REASON = {
   Unknown: "Fetching this session's current status…",
   Preparing: "Preparing this run for dispatch.",
-  Scheduled: "Scheduled. Waiting for its start time.",
+  Scheduled: "Recording has not started.",
   Completed: "Completed. This run is closed and read-only; start another run from its source template if needed.",
   Cancelled: "Cancelled before dispatch. No compatible device was available at start time.",
 };

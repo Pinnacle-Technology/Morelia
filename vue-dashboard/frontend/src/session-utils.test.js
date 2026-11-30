@@ -17,6 +17,16 @@ const sessions = [
 ];
 
 describe("session filtering", () => {
+  it("uses the authoritative planned time when an older schedule copy disagrees", () => {
+    const session = normalizeSession({
+      id: 1,
+      status: "scheduled",
+      scheduled_for: "2026-11-20T12:00:00+00:00",
+      schedule: { start_at: "2026-11-21T12:00:00+00:00" },
+    });
+    expect(session.scheduledTime).toBe("2026-11-20T12:00:00+00:00");
+  });
+
   it("returns only sessions needing attention", () => {
     expect(filterSessions(sessions, "needs-attention").map((session) => session.id)).toEqual(["s002"]);
   });

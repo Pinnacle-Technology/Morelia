@@ -3,6 +3,7 @@ import {
   createTemplateRun,
   loadSessionCatalog,
   loadSessionNameSuggestion,
+  parseScheduledStart,
   stopSession,
   retryFinalization,
 } from "./session-api";
@@ -110,24 +111,83 @@ it.each([null, true, false, "60", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rej
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it("rejects a scheduled duration instead of silently ignoring it", async () => {
+it.each([
+  { mode: "scheduled" },
+  { mode: "scheduled", start_at: "invalid" },
+  { mode: "scheduled", start_at: "2030-02-30T12:00Z" },
+  { mode: "scheduled", start_at: "2029-01-01T00:00:00Z" },
+  { mode: "scheduled", start_at: "2029-01-01T00:00:00Z", duration_seconds: 60 },
+  { mode: "immediate", start_at: "2030-01-01T00:00:00Z" },
+])("rejects an invalid run start before making a request: %j", async (execution) => {
+  vi.setSystemTime(new Date("2029-01-01T00:00:00Z"));
   const fetchMock = vi.fn();
   vi.stubGlobal("fetch", fetchMock);
-  await expect(createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD,
-    execution: { mode: "scheduled", start_at: "2030-01-01T00:00:00Z", duration_seconds: 60 },
-  }, { idempotencyKey: "scheduled-duration" })).rejects.toThrow(/scheduled runs cannot/i);
+  await expect(createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD, execution })).rejects.toThrow(/start/i);
   expect(fetchMock).not.toHaveBeenCalled();
 });
 
-it("preserves duration and identity across an identical retry", async () => {
+it.each([null, true, "60", 0, -1, 1.5, Number.MAX_SAFE_INTEGER + 1])("rejects invalid scheduled duration %s", async (duration) => {
+  vi.setSystemTime(new Date("2029-01-01T00:00:00Z"));
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD,
+    execution: { mode: "scheduled", start_at: "2030-01-01T00:00:00Z", duration_seconds: duration },
+  })).rejects.toThrow(/duration/i);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it.each(["9999-12-31T23:59:57.999", "9999-12-31T18:59:57.999-05:00"])("checks the duration bound at scheduled instant %s", async (start_at) => {
   const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ id: 41 }) }));
   vi.stubGlobal("fetch", fetchMock);
-  const payload = { ...TEMPLATE_RUN_PAYLOAD, execution: { mode: "immediate", duration_seconds: 1800 } };
+  const execution = { mode: "scheduled", start_at, duration_seconds: 2, device_grace_seconds: 0 };
+  await createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD, execution }, { idempotencyKey: "last-two-seconds" });
+  await expect(createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD,
+    execution: { ...execution, duration_seconds: 3 },
+  })).rejects.toThrow(/deadline/i);
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it.each([null, true, "60", -1, 1.5])("rejects invalid device wait seconds %s", async (seconds) => {
+  const fetchMock = vi.fn();
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD,
+    execution: { mode: "scheduled", start_at: "9999-12-31T23:59:00Z", device_grace_seconds: seconds },
+  })).rejects.toThrow(/device wait/i);
+  expect(fetchMock).not.toHaveBeenCalled();
+});
+
+it("rejects device waits on immediate runs and deadlines outside the scheduled date range", async () => {
+  const send = (execution) => createTemplateRun({ ...TEMPLATE_RUN_PAYLOAD, execution }, { idempotencyKey: "device-wait" });
+  const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ id: 41 }) }));
+  vi.stubGlobal("fetch", fetchMock);
+  await expect(send({ mode: "immediate", device_grace_seconds: 0 })).rejects.toThrow(/scheduled run/i);
+  const scheduled = { mode: "scheduled", start_at: "9999-12-31T23:59:57Z" };
+  await expect(send({ ...scheduled, device_grace_seconds: 3 })).rejects.toThrow(/device wait deadline/i);
+  await expect(send(scheduled)).rejects.toThrow(/device wait deadline/i);
+  await send({ ...scheduled, device_grace_seconds: 2 });
+  expect(fetchMock).toHaveBeenCalledTimes(1);
+});
+
+it("interprets the date-time input in the operator's local timezone", () => {
+  const expected = new Date(2030, 6, 12, 10, 30);
+  const now = new Date("2029-01-01T00:00:00Z");
+  expect(parseScheduledStart("2030-07-12T10:30", now)).toEqual(expected);
+  expect(() => parseScheduledStart("9999-12-31T23:59:59-01:00", now)).toThrow(/range/i);
+});
+
+it.each([
+  { mode: "immediate", duration_seconds: 1800 },
+  { mode: "scheduled", start_at: "2030-01-01T00:00:00Z", duration_seconds: 1800 },
+])("preserves timing and identity across an identical retry: %j", async (execution) => {
+  vi.setSystemTime(new Date("2029-01-01T00:00:00Z"));
+  const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ id: 41 }) }));
+  vi.stubGlobal("fetch", fetchMock);
+  const payload = { ...TEMPLATE_RUN_PAYLOAD, execution };
   await createTemplateRun(payload, { idempotencyKey: "timed-retry" });
   await createTemplateRun(payload, { idempotencyKey: "timed-retry" });
   expect(fetchMock.mock.calls[0][1].body).toBe(fetchMock.mock.calls[1][1].body);
   expect(JSON.parse(fetchMock.mock.calls[0][1].body)).toMatchObject({
-    execution: { duration_seconds: 1800 }, idempotency_key: "timed-retry",
+    execution, idempotency_key: "timed-retry",
   });
 });
 
@@ -148,6 +208,7 @@ it("creates and starts through one idempotent command", async () => {
 });
 
 it("schedules through the same single command", async () => {
+  vi.setSystemTime(new Date("2026-08-07T00:00:00Z"));
   const fetchMock = vi.fn(async () => ({ ok: true, json: async () => ({ id: 42, status: "scheduled" }) }));
   vi.stubGlobal("fetch", fetchMock);
 

@@ -1,6 +1,7 @@
 import { requestJson } from "./api-client";
+import { parseApiTimestamp } from "./datetime";
 import { normalizeSession } from "./session-utils";
-import { durationSecondsFromMinutes, validateDurationSeconds } from "./session-timing";
+import { durationSecondsFromMinutes, maxDurationSeconds, validateDurationSeconds } from "./session-timing";
 
 export async function loadSessionCatalog() {
   const [storedResult, fleetResult] = await Promise.allSettled([
@@ -77,6 +78,52 @@ export function composeSinkLocation(folder, name, sinkType) {
   return `${trimmedFolder}${separator}${stem}.${sinkType}`;
 }
 
+const SCHEDULE_DATE_TIME = /^(?<date>\d{4}-\d{2}-\d{2})(?:[T ](?<hour>[01]\d|2[0-3]):(?<minute>[0-5]\d)(?::[0-5]\d(?:\.\d+)?)?(?<zone>Z|[+-]\d{2}:?\d{2})?)?$/i;
+export const DEFAULT_DEVICE_GRACE_MINUTES = 2;
+
+function validateDeviceGraceSeconds(seconds, startAt) {
+  if (!Number.isSafeInteger(seconds) || seconds < 0) {
+    throw new TypeError("Device wait must be a nonnegative whole number of seconds.");
+  }
+  if (seconds > maxDurationSeconds(startAt)) {
+    throw new TypeError("The device wait deadline exceeds the supported date range.");
+  }
+  return seconds;
+}
+
+export function deviceGraceSecondsFromMinutes(minutes, startAt) {
+  const value = typeof minutes === "string" && /^\d+$/.test(minutes.trim()) ? Number(minutes) : minutes;
+  if (!Number.isSafeInteger(value) || value < 0) {
+    throw new TypeError("Enter zero or more whole minutes for the device wait.");
+  }
+  return validateDeviceGraceSeconds(value * 60, startAt);
+}
+
+export function parseScheduledStart(value, now = new Date(), { assumeUtc = false } = {}) {
+  const error = "Scheduled start must be a valid future time within the supported date range.";
+  let scheduled;
+  if (value instanceof Date) {
+    scheduled = new Date(value.getTime());
+  } else {
+    const parts = typeof value === "string" && SCHEDULE_DATE_TIME.exec(value)?.groups;
+    if (!parts) throw new TypeError(error);
+    const day = Number(parts.date.slice(-2));
+    if (new Date(parts.date + "T00:00:00Z").getUTCDate() !== day) {
+      throw new TypeError(error);
+    }
+    scheduled = assumeUtc ? parseApiTimestamp(value) : new Date(value);
+    const localTime = !assumeUtc && parts.hour !== undefined && !parts.zone;
+    if (localTime && (scheduled.getDate() !== day || scheduled.getHours() !== Number(parts.hour)
+        || scheduled.getMinutes() !== Number(parts.minute))) {
+      throw new TypeError(error);
+    }
+  }
+  if (!Number.isFinite(scheduled.getTime()) || scheduled <= now || scheduled.getUTCFullYear() > 9999) {
+    throw new TypeError(error);
+  }
+  return scheduled;
+}
+
 /** Build the only request shape the compact template-run form may submit. */
 export function buildTemplateRunPayload({
   template,
@@ -85,6 +132,7 @@ export function buildTemplateRunPayload({
   experimentId = "",
   notes = "",
   scheduleAt = "",
+  deviceGraceMinutes = DEFAULT_DEVICE_GRACE_MINUTES,
   durationMinutes,
   pvfsFinalizationMode = "separate",
   now = new Date(),
@@ -152,19 +200,16 @@ export function buildTemplateRunPayload({
   if (cleanExperimentId) payload.experiment_id = cleanExperimentId;
   if (cleanNotes) payload.notes = cleanNotes;
   payload.execution = { mode: "immediate" };
-  if (durationMinutes !== undefined) {
-    if (scheduleAt) throw new TypeError("Scheduled runs cannot have a duration.");
-    payload.execution.duration_seconds = durationSecondsFromMinutes(durationMinutes);
-  }
   if (scheduleAt) {
-    const scheduled = new Date(scheduleAt);
-    if (Number.isNaN(scheduled.getTime()) || scheduled <= now) {
-      throw new TypeError("Scheduled start must be a valid future time.");
-    }
+    const start = parseScheduledStart(scheduleAt, now);
     payload.execution = {
       mode: "scheduled",
-      start_at: scheduled.toISOString(),
+      start_at: start.toISOString(),
+      device_grace_seconds: deviceGraceSecondsFromMinutes(deviceGraceMinutes, start),
     };
+  }
+  if (durationMinutes !== undefined) {
+    payload.execution.duration_seconds = durationSecondsFromMinutes(durationMinutes, payload.execution.start_at ?? now);
   }
   return payload;
 }
@@ -195,11 +240,19 @@ export function validateTemplateRunPayload(payload) {
   if (!payload.execution || !["immediate", "scheduled"].includes(payload.execution.mode)) {
     throw new TypeError("An immediate or scheduled execution mode is required.");
   }
+  let startAt = new Date();
+  if (payload.execution.mode === "scheduled") {
+    startAt = parseScheduledStart(payload.execution.start_at, startAt, { assumeUtc: true });
+    const grace = Object.hasOwn(payload.execution, "device_grace_seconds")
+      ? payload.execution.device_grace_seconds : DEFAULT_DEVICE_GRACE_MINUTES * 60;
+    validateDeviceGraceSeconds(grace, startAt);
+  } else if (payload.execution.start_at != null) {
+    throw new TypeError("An immediate run cannot have a scheduled start time.");
+  } else if (Object.hasOwn(payload.execution, "device_grace_seconds")) {
+    throw new TypeError("Device wait only applies to a scheduled run.");
+  }
   if (Object.hasOwn(payload.execution, "duration_seconds")) {
-    if (payload.execution.mode !== "immediate") {
-      throw new TypeError("Scheduled runs cannot have a duration.");
-    }
-    validateDurationSeconds(payload.execution.duration_seconds);
+    validateDurationSeconds(payload.execution.duration_seconds, startAt);
   }
 }
 
