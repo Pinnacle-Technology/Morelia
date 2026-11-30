@@ -49,3 +49,20 @@ it("renders a completed failed probe as unavailable", async () => {
   expect(html).not.toContain("Unverified");
   expect(html).not.toContain("Checking");
 });
+
+it("keeps names for thirteen claimed devices in a closed disclosure below one warning", async () => {
+  fixture.snapshot = snapshot("complete");
+  fixture.snapshot.warnings = [{ transport: "d2xx", code: "busy_identity_unavailable", message: "Skipped 13 already open FTDI endpoints." }];
+  const freeDevice = fixture.snapshot.devices[0];
+  for (let i = 1; i <= 13; i++) {
+    fixture.snapshot.devices.push({ ...freeDevice, id: i, scanKey: `config:${i}`, nickname: `Rig ${i}`, status: "claimed" });
+  }
+  const html = await renderToString(createSSRApp(DevicesPage));
+  const notice = html.match(/<section[^>]*aria-label="Scan warnings"[\s\S]*?<\/section>/)[0];
+  expect(notice.match(/<li\b/g)).toHaveLength(1);
+  expect(notice).toContain("Devices claimed by runs (13)");
+  expect(notice).toContain("Rig 1, Rig 2, …");
+  expect(notice).toContain(Array.from({ length: 13 }, (_, i) => `Rig ${i + 1}`).join(", "));
+  expect(notice).not.toMatch(/<details[^>]*\bopen\b/);
+  expect(notice).not.toContain(freeDevice.name);
+});

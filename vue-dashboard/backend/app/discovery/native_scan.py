@@ -263,6 +263,7 @@ def scan_endpoints(
     endpoints.sort(key=lambda endpoint: endpoint["transport"] != "vcp")
     grouped: dict[str, list[dict]] = {}
     unidentified: list[DiscoveredDevice] = []
+    busy_without_serial = 0
     for endpoint in endpoints:
         identity = endpoint.get("hardware_id")
         if isinstance(identity, bytes):
@@ -277,19 +278,14 @@ def scan_endpoints(
                 and bool(int(endpoint.get("flags") or 0) & 1)
             )
             code = "busy_identity_unavailable" if busy_without_identity else "identity_missing"
-            message = (
-                "An FTDI endpoint is already open and the driver did not report its serial. "
-                "Close the connection using it, then rescan; probing skipped."
-                if busy_without_identity else
-                "An enumerated FTDI endpoint has no exact serial; probing skipped."
-            )
-            warnings.append(
-                {
+            if busy_without_identity:
+                busy_without_serial += 1
+            else:
+                warnings.append({
                     "transport": endpoint["transport"],
                     "code": code,
-                    "message": message,
-                }
-            )
+                    "message": "An enumerated FTDI endpoint has no exact serial; probing skipped.",
+                })
             endpoint.update(
                 availability="unopenable", error_code=code, hardware_id=None
             )
@@ -313,6 +309,17 @@ def scan_endpoints(
             endpoint["address"] = identity
         endpoint["availability"] = "unverified"
         grouped.setdefault(identity, []).append(endpoint)
+
+    if busy_without_serial:
+        subject = "1 already open FTDI endpoint" if busy_without_serial == 1 else (
+            f"{busy_without_serial} already open FTDI endpoints"
+        )
+        warnings.append({
+            "transport": "d2xx",
+            "code": "busy_identity_unavailable",
+            "message": f"Skipped {subject} with no reported serial number. "
+                       "Once the hardware is idle, rescan to identify it.",
+        })
 
     # Use one Windows device snapshot to match VCP and D2XX identities
     # so both interfaces share a probe plan.

@@ -198,6 +198,21 @@ def test_blank_native_serial_distinguishes_opened_handle_without_guessing(tmp_pa
         assert "rescan" in warnings[0]["message"]
 
 
+def test_thirteen_open_endpoints_share_one_warning_throughout_scan(tmp_path):
+    updates = []
+    rows, warnings = scan_endpoints(
+        port_lister=lambda: [port(serial=None)],
+        native_lister=lambda: [native("", flags=1) for _ in range(13)],
+        prober=lambda *_: pytest.fail("unidentified device opened"),
+        directory=tmp_path,
+        on_progress=updates.append,
+    )
+    assert len(rows) == 14
+    assert [warning["code"] for warning in warnings] == ["identity_missing", "busy_identity_unavailable"]
+    assert "13 already open FTDI endpoints" in warnings[1]["message"]
+    assert updates and all(update.warnings == warnings for update in updates)
+
+
 def test_identity_becomes_available_on_next_scan_after_handle_release(tmp_path):
     inventory = [native("", flags=1)]
 

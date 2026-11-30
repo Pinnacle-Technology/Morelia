@@ -4,10 +4,11 @@ import BaseButton from "../components/BaseButton.vue";
 import BaseCard from "../components/BaseCard.vue";
 import DeviceSettingsDialog from "../components/DeviceSettingsDialog.vue";
 import PageHeader from "../components/PageHeader.vue";
+import ScanWarnings from "../components/ScanWarnings.vue";
 import StatusBadge from "../components/StatusBadge.vue";
 import TabBar from "../components/TabBar.vue";
 import { computed, nextTick, onMounted, onUnmounted, ref } from "vue";
-import { registerDeviceName, deviceConnectionLabel, connectionErrorMessage } from "../devices-api";
+import { registerDeviceName, deviceConnectionLabel } from "../devices-api";
 import { createDeviceScanController } from "../device-scan";
 import { formatCentralTimestamp } from "../datetime";
 
@@ -166,20 +167,15 @@ async function onSaved() {
     </PageHeader>
 
     <BaseCard class="workspace-card">
-      <TabBar :tabs="tabs" :active="activeTab" :counts="counts" @change="activeTab = $event" />
-      <section v-if="scanWarnings.length" class="scan-warnings" role="status" aria-label="Scan warnings">
-        <strong>Scan warnings</strong>
-        <ul>
-          <li v-for="(warning, index) in scanWarnings" :key="`${warning.transport ?? 'scan'}:${warning.code ?? index}:${index}`">
-            <strong v-if="warning.transport">{{ warning.transport.toUpperCase() }}: </strong>{{ connectionErrorMessage(warning) }}
-          </li>
-        </ul>
-      </section>
-      <p v-if="isScanning" class="scan-progress" role="status" aria-live="polite">
-        {{ !scanProgress || scanProgress.scanState === 'enumerating'
-          ? 'Finding connected devices…'
-          : `Checked ${scanProgress.completed} of ${scanProgress.total} devices` }}
-      </p>
+      <div class="workspace-chrome">
+        <TabBar :tabs="tabs" :active="activeTab" :counts="counts" @change="activeTab = $event" />
+        <p v-if="isScanning" class="scan-progress" role="status">
+          <span>{{ !scanProgress || scanProgress.scanState === 'enumerating'
+            ? 'Finding connected devices'
+            : `Checked ${scanProgress.completed} of ${scanProgress.total} devices` }}</span><span class="scan-dots" aria-hidden="true">...</span>
+        </p>
+      </div>
+      <ScanWarnings :warnings="scanWarnings" :devices="devices" />
       <p v-if="isScanning && !devices.length" class="empty-state" aria-busy="true">Waiting for device inventory…</p>
       <p v-else-if="state === 'unavailable'" class="empty-state" role="alert">{{ error }}</p>
       <p v-else-if="state === 'empty'" class="empty-state">No devices found in scan {{ scanId ?? "-" }}.</p>
@@ -267,9 +263,23 @@ async function onSaved() {
 </template>
 
 <style scoped>
-.scan-progress { margin: 0; padding: var(--space-3) var(--space-4); color: var(--text-heading); border-bottom: 1px solid var(--border-card); }
-.scan-warnings { margin: var(--space-3) var(--space-4); padding: var(--space-3); color: var(--text-heading); border: 1px solid var(--warning); border-radius: var(--radius); background: var(--surface-sage); }
-.scan-warnings ul { margin: var(--space-2) 0 0; padding-left: var(--space-4); }
+.scan-progress {
+  display: flex;
+  align-items: center;
+  margin-left: auto;
+  padding: var(--space-2) var(--space-4);
+  color: var(--text-muted);
+  font: var(--fw-semibold) var(--fs-sm)/var(--lh-snug) var(--font-display);
+  font-variant-numeric: tabular-nums;
+}
+@media (prefers-reduced-motion: no-preference) {
+  .scan-dots { animation: scan-dots 1.2s step-end infinite; }
+  @keyframes scan-dots {
+    0% { clip-path: inset(0 66.666% 0 0); }
+    33.333% { clip-path: inset(0 33.333% 0 0); }
+    66.666% { clip-path: inset(0); }
+  }
+}
 .data-table--clickable tbody tr { cursor: pointer; }
 .data-table--clickable tbody tr[aria-disabled="true"] { cursor: default; }
 .data-table--clickable tbody tr:hover { background: var(--sage-50); }

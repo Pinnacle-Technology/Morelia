@@ -77,7 +77,8 @@ function onRow(device) {
     <slot name="intro" />
 
     <div v-if="scanError" class="form-notice" role="alert">
-      <AlertTriangle :size="18" /> {{ scanError }} Showing the previous scan.
+      <AlertTriangle :size="18" />
+      <span>{{ scanError }} {{ devices.length ? "Showing the previous scan." : "Select Scan to retry." }}</span>
     </div>
 
     <slot name="notices" />
@@ -91,7 +92,7 @@ function onRow(device) {
           <tr><th class="select-col" /><th>Device</th><th>Type</th><th>Hardware ID</th><th>Connection</th><th /></tr>
         </thead>
         <tbody>
-          <tr v-if="!devices.length"><td :colspan="COLUMN_COUNT">{{ emptyMessage }}</td></tr>
+          <tr v-if="!devices.length && !scanError"><td :colspan="COLUMN_COUNT">{{ emptyMessage }}</td></tr>
           <tr
             v-for="device in devices"
             :key="device.hardwareId ?? device.id"
