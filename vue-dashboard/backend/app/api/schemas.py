@@ -14,6 +14,7 @@ from datetime import UTC, datetime
 from marshmallow import Schema, ValidationError, fields, validate, validates_schema
 
 from app.domain.duration import validate_duration_seconds
+from app.domain.scheduling import DEFAULT_DEVICE_GRACE_SECONDS, validate_device_grace_seconds
 from app.domain.enums import (
     DeviceClaimState,
     DeviceType,
@@ -107,6 +108,8 @@ class ScheduleSchema(Schema):
     mode = fields.String(dump_only=True)
     start_at = JSONDateTime(dump_only=True)
     fallback_policy = fields.String(dump_only=True)
+    device_grace_seconds = fields.Integer(dump_only=True)
+    waiting_for_device = fields.Boolean(dump_only=True)
     requirements = fields.List(fields.Nested(ScheduledDeviceRequirementSchema), dump_only=True)
     cancellation = fields.Nested(ScheduleCancellationSchema, dump_only=True, allow_none=True)
 
@@ -152,6 +155,7 @@ class SessionRunTemplateInputSchema(Schema):
 
 
 class SessionRunExecutionSchema(Schema):
+    device_grace_seconds = fields.Integer(strict=True, allow_none=False)
     duration_seconds = fields.Raw(
         allow_none=False,
     )
@@ -160,28 +164,38 @@ class SessionRunExecutionSchema(Schema):
         validate=validate.OneOf(["immediate", "scheduled"]),
     )
     start_at = fields.DateTime(load_default=None)
+
     @validates_schema
     def check_execution(self, data, **kwargs):
-        if "duration_seconds" in data:
-            try:
-                validate_duration_seconds(data["duration_seconds"])
-            except ValueError as exc:
-                raise ValidationError(str(exc), field_name="duration_seconds") from exc
         mode = data.get("mode")
         start_at = data.get("start_at")
         if mode == "immediate":
+            if "device_grace_seconds" in data:
+                raise ValidationError("Only scheduled runs can wait for a device.", field_name="device_grace_seconds")
             if start_at is not None:
                 raise ValidationError(
                     "Must be omitted for an immediate run.", field_name="start_at"
                 )
-            return
+        else:
+            if start_at is None:
+                raise ValidationError("Required for a scheduled run.", field_name="start_at")
+            try:
+                start_at = start_at.astimezone(UTC) if start_at.tzinfo else start_at.replace(tzinfo=UTC)
+            except OverflowError as exc:
+                raise ValidationError("Start time is outside the UTC datetime range.", field_name="start_at") from exc
+            if start_at <= datetime.now(UTC):
+                raise ValidationError("Must be in the future.", field_name="start_at")
+            try:
+                validate_device_grace_seconds(
+                    data.get("device_grace_seconds", DEFAULT_DEVICE_GRACE_SECONDS), start_at=start_at,
+                )
+            except ValueError as exc:
+                raise ValidationError(str(exc), field_name="device_grace_seconds") from exc
         if "duration_seconds" in data:
-            raise ValidationError("Must be omitted for a scheduled run.", field_name="duration_seconds")
-        if start_at is None:
-            raise ValidationError("Required for a scheduled run.", field_name="start_at")
-        aware = start_at if start_at.tzinfo else start_at.replace(tzinfo=UTC)
-        if aware <= datetime.now(UTC):
-            raise ValidationError("Must be in the future.", field_name="start_at")
+            try:
+                validate_duration_seconds(data["duration_seconds"], start_at=start_at)
+            except ValueError as exc:
+                raise ValidationError(str(exc), field_name="duration_seconds") from exc
 
 
 class CreateSessionRunSchema(SessionRunTemplateInputSchema):

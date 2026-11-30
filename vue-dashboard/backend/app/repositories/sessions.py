@@ -2,7 +2,8 @@ from dataclasses import dataclass
 from datetime import datetime
 
 from app.database import db, transaction
-from app.domain.enums import PolicyMode, SessionStatus
+from app.domain.enums import DeviceClaimState, PolicyMode, SessionStatus
+from app.models.device_config import DeviceConfig
 from app.models.operation import Operation
 from app.models.session import Session
 
@@ -158,6 +159,7 @@ class SessionRepository:
                 .where(
                     Session.id == session_id,
                     Session.status == SessionStatus.SCHEDULED,
+                    Session.command_in_flight.is_(False),
                     db.or_(
                         Session.schedule_claim_token.is_(None),
                         Session.schedule_claim_expires_at <= now,
@@ -167,6 +169,33 @@ class SessionRepository:
                     schedule_claim_token=token,
                     schedule_claim_expires_at=expires_at,
                 )
+                .execution_options(synchronize_session=False)
+            )
+            if result.rowcount == 1:
+                self.release_unlaunched_schedule_devices(session_id)
+        return result.rowcount == 1
+
+    def release_unlaunched_schedule_devices(self, session_id: int) -> None:
+        db.session.execute(db.update(DeviceConfig).where(
+            DeviceConfig.claimed_session_id == session_id,
+            DeviceConfig.claim_state == DeviceClaimState.STARTING,
+            db.exists().where(Session.id == session_id, Session.dataflow_id.is_(None),
+                              Session.command_in_flight.is_(False), Session.status == SessionStatus.SCHEDULED),
+        ).values(claimed_session_id=None, claim_state=DeviceClaimState.FREE, claim_expires_at=None)
+          .execution_options(synchronize_session=False))
+
+    def update_claimed_schedule(self, session_id: int, token: str, now: datetime, **values) -> bool:
+        with transaction():
+            result = db.session.execute(
+                db.update(Session)
+                .where(
+                    Session.id == session_id,
+                    Session.status == SessionStatus.SCHEDULED,
+                    Session.schedule_claim_token == token,
+                    Session.schedule_claim_expires_at > now,
+                )
+                .values(**values)
+                .execution_options(synchronize_session=False)
             )
         return result.rowcount == 1
 

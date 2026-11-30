@@ -3,14 +3,20 @@
 import pytest
 
 from uuid import uuid4
+from unittest.mock import Mock
 
 from datetime import datetime, timedelta, timezone
 
-from app.domain.enums import DeviceType, SessionStatus
+from app.database import transaction
+from app.discovery.pod_scan import DiscoveredDevice
+from app.domain.enums import DeviceClaimState, DeviceType, SessionStatus
 from app.models.device_config import DeviceConfig
-from app.services import device_configs
+from app.repositories.runtime_ownership import RuntimeOwnershipRepository
+from app.repositories.sessions import SessionRepository
+from app.services import connections, device_configs
+from app.services.discovery import DeviceDiscoveryService, FakeDiscoveryProvider
 from app.services import session_templates
-from app.services.sessions import create as create_session
+from app.services.sessions import create as create_session, execute_due_scheduled
 from app.services import device_templates
 
 
@@ -26,7 +32,11 @@ def app(tmp_path):
 
     application = create_app(
         "testing",
-        {"DEVICE_TEMPLATE_DIR": str(tmp_path / "device-templates")},
+        {
+            "SQLALCHEMY_DATABASE_URI": f"sqlite:///{tmp_path / 'sessions.sqlite3'}",
+            "DEVICE_TEMPLATE_DIR": str(tmp_path / "device-templates"),
+            "SESSION_TEMPLATE_DIR": str(tmp_path / "session-templates"),
+        },
     )
 
     with application.app_context():
@@ -401,6 +411,219 @@ def test_create_scheduled_run_returns_202(
     assert body["schedule"] is not None
     assert body["schedule"]["mode"] == "once"
     assert body["scheduled_for"] is not None
+
+
+def test_scheduled_timed_run_persists_once_at_the_requested_instant(client, app, tmp_path):
+    requested_start = datetime.now(timezone(timedelta(hours=-6))) + timedelta(hours=1)
+    due_at = requested_start.astimezone(timezone.utc)
+    with app.app_context():
+        config = _create_device_config()
+        config_id = config.id
+        template = _create_template(tmp_path=tmp_path)
+        payload = _valid_run_payload(
+            template_id=template.template_id,
+            template_hash=template.registered_hash,
+            device_config_id=config_id,
+            tmp_path=tmp_path,
+            start_at=requested_start.isoformat(),
+        )
+    payload["execution"]["duration_seconds"] = 1800
+
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    session_id = response.get_json()["id"]
+    retry = client.post(RUNS_API, json=payload)
+    assert retry.status_code == 202, retry.get_json()
+    assert retry.get_json()["id"] == session_id
+
+    payload["execution"]["duration_seconds"] = 1860
+    conflict = client.post(RUNS_API, json=payload)
+    assert conflict.status_code == 409
+    assert conflict.get_json()["code"] == "session_run_request_conflict"
+
+    detail = client.get(f"{SESSIONS_API}{session_id}").get_json()
+    assert detail["status"] == SessionStatus.SCHEDULED.value
+    assert datetime.fromisoformat(detail["scheduled_for"]) == requested_start
+    assert detail["duration_seconds"] == 1800
+    assert detail["started_at"] is None
+    with app.app_context():
+        repo = SessionRepository()
+        assert repo.due_scheduled(due_at - timedelta(microseconds=1)) == []
+        assert [str(row.id) for row in repo.due_scheduled(due_at)] == [session_id]
+        device = device_configs.get_by_id(config_id)
+        assert device.claim_state == DeviceClaimState.FREE
+        assert device.claimed_session_id is None
+
+
+@pytest.fixture
+def scheduled_payload(app, tmp_path, monkeypatch):
+    monkeypatch.setattr(connections, "list_vcp_endpoints", lambda: [{"hardware_id": "001", "address": "COM3"}])
+    due_at = datetime.now(timezone.utc) + timedelta(minutes=5)
+    with app.app_context():
+        config = _create_device_config()
+        template = _create_template(tmp_path=tmp_path)
+        payload = _valid_run_payload(
+            template_id=template.template_id,
+            template_hash=template.registered_hash,
+            device_config_id=config.id,
+            tmp_path=tmp_path,
+            start_at=due_at.isoformat(),
+        )
+    payload["execution"]["duration_seconds"] = 1800
+    return due_at, payload
+
+
+def scheduler_pass(app, at, provider, supervisor=None):
+    with app.app_context():
+        execute_due_scheduled(
+            supervisor=supervisor if supervisor is not None else Mock(spec=[]),
+            discovery_service=DeviceDiscoveryService(provider),
+            now=at,
+        )
+
+
+def available_pod():
+    return DiscoveredDevice(type=DeviceType.POD8206HR, port="COM3", hardware_id="001",
+                            label="Test pod", availability="available")
+
+
+@pytest.mark.parametrize("legacy_schedule", [False, True], ids=["zero-grace", "legacy"])
+def test_missing_device_cancels_without_grace(client, app, scheduled_payload, legacy_schedule):
+    due_at, payload = scheduled_payload
+    payload["execution"]["device_grace_seconds"] = 0
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    session_id = int(response.get_json()["id"])
+
+    if legacy_schedule:
+        with app.app_context(), transaction():
+            session = SessionRepository().get(session_id)
+            session.schedule = {k: v for k, v in session.schedule.items() if k != "device_grace_seconds"}
+    scheduler_pass(app, due_at, FakeDiscoveryProvider(devices=[]))
+    with app.app_context():
+        assert RuntimeOwnershipRepository().list_for_session(session_id) == []
+    detail = client.get(f"{SESSIONS_API}{session_id}").get_json()
+    assert detail["status"] == SessionStatus.CANCELLED.value
+    assert detail["cancellation_details"]["code"] == "no_compatible_device"
+    assert detail["cancellation_details"]["unresolved_flows"] == [0]
+    assert detail["started_at"] is None
+
+
+def test_device_wait_survives_polls_then_dispatches_once_before_deadline(client, app, scheduled_payload):
+    due_at, payload = scheduled_payload
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    session_id = response.get_json()["id"]
+    path = f"{SESSIONS_API}{session_id}"
+    config_id = payload["assignments"][0]["device_config_id"]
+    supervisor = Mock(spec=["spawn", "dispatch"])
+    for seconds in (0, 90):
+        scheduler_pass(app, due_at + timedelta(seconds=seconds), FakeDiscoveryProvider([]), supervisor)
+        waiting = client.get(path).get_json()
+        assert waiting["status"] == "scheduled" and waiting["started_at"] is None
+        assert waiting["schedule"]["waiting_for_device"] is True
+        assert waiting["schedule"]["device_grace_seconds"] == 120
+        assert datetime.fromisoformat(waiting["scheduled_for"]) == due_at
+        assert waiting["duration_seconds"] == 1800
+        with app.app_context():
+            assert device_configs.get_by_id(config_id).claimed_session_id is None
+        supervisor.spawn.assert_not_called()
+
+    replay = client.post(RUNS_API, json=payload)
+    assert replay.status_code == 202 and replay.get_json()["id"] == session_id
+    payload["execution"]["device_grace_seconds"] = 121
+    assert client.post(RUNS_API, json=payload).status_code == 409
+
+    device = FakeDiscoveryProvider([available_pod()])
+    scheduler_pass(app, due_at + timedelta(seconds=119), device, supervisor)
+    scheduler_pass(app, due_at + timedelta(seconds=121), device, supervisor)
+    started = client.get(path).get_json()
+    assert started["status"] == "starting"
+    assert started["started_at"] is None
+    assert not started["schedule"].get("waiting_for_device")
+    supervisor.spawn.assert_called_once()
+    supervisor.dispatch.assert_called_once()
+    assert supervisor.spawn.call_args.kwargs["manifest"].duration_seconds == 1800
+
+
+@pytest.mark.parametrize(("poll_while_missing", "devices", "expected_status"), [
+    (True, [available_pod()], "cancelled"),
+    (False, [], "cancelled"),
+    (False, [available_pod()], "starting"),
+], ids=["appeared-too-late", "missing-on-late-first-poll", "available-on-late-first-poll"])
+def test_device_grace_applies_to_missing_devices(client, app, scheduled_payload,
+                                                 poll_while_missing, devices, expected_status):
+    due_at, payload = scheduled_payload
+    payload["execution"]["device_grace_seconds"] = 17
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    path = f"{SESSIONS_API}{response.get_json()['id']}"
+    if poll_while_missing:
+        scheduler_pass(app, due_at + timedelta(seconds=16), FakeDiscoveryProvider([]))
+        assert client.get(path).get_json()["schedule"]["waiting_for_device"] is True
+    supervisor = Mock(spec=["spawn", "dispatch"])
+    scheduler_pass(app, due_at + timedelta(seconds=18), FakeDiscoveryProvider(devices), supervisor)
+    detail = client.get(path).get_json()
+    assert detail["status"] == expected_status and detail["started_at"] is None
+    assert not detail["schedule"].get("waiting_for_device")
+    if expected_status == "cancelled":
+        assert detail["cancellation_details"]["code"] == "device_grace_expired"
+        assert detail["cancellation_details"]["unresolved_flows"] == [0]
+        assert datetime.fromisoformat(detail["cancelled_at"]) == due_at + timedelta(seconds=18)
+        supervisor.spawn.assert_not_called()
+    else:
+        supervisor.dispatch.assert_called_once()
+
+
+@pytest.mark.parametrize(("seconds_after_start", "devices"), [
+    (1, []), (18, []), (1, [available_pod()]),
+], ids=["wait", "timeout", "start"])
+def test_manual_stop_during_discovery_preserves_user_stop(client, app, scheduled_payload,
+                                                          seconds_after_start, devices):
+    due_at, payload = scheduled_payload
+    payload["execution"]["device_grace_seconds"] = 17
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    path = f"{SESSIONS_API}{response.get_json()['id']}"
+    stops = []
+
+    class StopDuringScan(FakeDiscoveryProvider):
+        def scan(self):
+            with app.app_context():
+                stops.append(client.post(path + "/commands/stop", json={}).status_code)
+            return super().scan()
+
+    supervisor = Mock(spec=["spawn", "dispatch"])
+    scheduler_pass(app, due_at + timedelta(seconds=seconds_after_start), StopDuringScan(devices), supervisor)
+    assert stops == [202]
+    detail = client.get(path).get_json()
+    assert detail["status"] == "completed" and detail["started_at"] is None
+    assert detail["cancellation_details"]["reason"] == "user_stop"
+    assert not detail["schedule"].get("waiting_for_device")
+    supervisor.spawn.assert_not_called()
+
+
+def test_stopping_waiting_run_clears_wait_even_after_device_returns(client, app, scheduled_payload):
+    due_at, payload = scheduled_payload
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    path = f"{SESSIONS_API}{response.get_json()['id']}"
+    supervisor = Mock(spec=["spawn", "dispatch"])
+    scheduler_pass(app, due_at, FakeDiscoveryProvider([]), supervisor)
+    assert client.get(path).get_json()["schedule"]["waiting_for_device"] is True
+
+    stopped = client.post(path + "/commands/stop", json={})
+    assert stopped.status_code == 202, stopped.get_json()
+    assert stopped.get_json()["status"] == "completed"
+    assert not stopped.get_json()["schedule"].get("waiting_for_device")
+    device = FakeDiscoveryProvider([available_pod()])
+    scheduler_pass(app, due_at + timedelta(seconds=10), device, supervisor)
+    scheduler_pass(app, due_at + timedelta(seconds=121), device, supervisor)
+    detail = client.get(path).get_json()
+    assert detail["status"] == "completed" and detail["started_at"] is None
+    assert detail["cancellation_details"]["reason"] == "user_stop"
+    assert not detail["schedule"].get("waiting_for_device")
+    supervisor.spawn.assert_not_called()
 
 
 def test_scheduled_run_requires_start_at(

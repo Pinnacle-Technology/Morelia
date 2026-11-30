@@ -103,6 +103,8 @@ if os.environ.get("TIMED_SERIAL_HARNESS"):
             pass
 
     def ports(*args, **kwargs):
+        if (Path(os.environ["TIMED_SERIAL_HARNESS"]) / "device-unavailable").exists():
+            return []
         result = []
         for index in range(int(os.environ.get("TIMED_FIXTURE_DEVICES", "1"))):
             port = ListPortInfo(f"COM{int(os.environ.get('TIMED_SERIAL_PORT_BASE', '991')) + index}")

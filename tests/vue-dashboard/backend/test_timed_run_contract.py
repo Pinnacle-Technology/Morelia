@@ -24,10 +24,15 @@ from app.services.event_ingest import ingest_watchdog_report
 from app.services import sessions, output_finalization
 
 
+@pytest.mark.parametrize("mode", ["immediate", "scheduled"])
 @pytest.mark.parametrize("duration", [True, False, "60", 1.5, None, 0, -1])
-def test_invalid_duration_is_rejected_without_coercion(duration):
-    with pytest.raises(ValidationError):
-        SessionRunExecutionSchema().load({"mode": "immediate", "duration_seconds": duration})
+def test_invalid_duration_is_rejected_without_coercion(mode, duration):
+    execution = {"mode": mode, "duration_seconds": duration}
+    if mode == "scheduled":
+        execution["start_at"] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    with pytest.raises(ValidationError) as error:
+        SessionRunExecutionSchema().load(execution)
+    assert "duration_seconds" in error.value.messages
 
 
 def test_duration_above_signed_32_bit_range_roundtrips(app):
@@ -96,12 +101,52 @@ def test_arrival_validates_bound_against_actual_start(app):
         assert session.started_at is None
 
 
-def test_duration_optional_and_scheduled_forbidden():
-    assert "duration_seconds" not in SessionRunExecutionSchema().load({"mode": "immediate"})
-    assert SessionRunExecutionSchema().load({"mode": "immediate", "duration_seconds": 60})["duration_seconds"] == 60
-    with pytest.raises(ValidationError):
-        SessionRunExecutionSchema().load({"mode": "scheduled", "duration_seconds": 60,
-            "start_at": (datetime.now(UTC) + timedelta(days=1)).isoformat()})
+@pytest.mark.parametrize("mode", ["immediate", "scheduled"])
+def test_duration_is_optional_in_either_start_mode(mode):
+    execution = {"mode": mode}
+    if mode == "scheduled":
+        execution["start_at"] = (datetime.now(UTC) + timedelta(days=1)).isoformat()
+    schema = SessionRunExecutionSchema()
+    assert "duration_seconds" not in schema.load(execution)
+    assert schema.load(execution | {"duration_seconds": 60})["duration_seconds"] == 60
+
+
+@pytest.mark.parametrize("start_fields", [{}, {"start_at": "2000-01-01T00:00:00Z"}])
+def test_scheduled_duration_requires_a_future_start(start_fields):
+    with pytest.raises(ValidationError) as error:
+        SessionRunExecutionSchema().load({"mode": "scheduled", "duration_seconds": 60, **start_fields})
+    assert "start_at" in error.value.messages
+
+
+def test_scheduled_duration_bound_uses_the_requested_start():
+    start = datetime.fromisoformat("9999-12-31T18:59:57-05:00")
+    execution = {"mode": "scheduled", "start_at": start.isoformat(), "duration_seconds": 2,
+                 "device_grace_seconds": 0}
+    assert SessionRunExecutionSchema().load(execution)["duration_seconds"] == 2
+    with pytest.raises(ValidationError, match="deadline"):
+        SessionRunExecutionSchema().load(execution | {"duration_seconds": 3})
+    with pytest.raises(sessions.InvalidSessionEntry, match="deadline"):
+        sessions.create_run({"execution": {**execution, "start_at": start, "duration_seconds": 3}})
+
+
+@pytest.mark.parametrize("value", [None, True, False, -1, 0.5, "120", 10**15])
+def test_schedule_rejects_invalid_device_grace(value):
+    with pytest.raises(ValidationError) as error:
+        SessionRunExecutionSchema().load({
+            "mode": "scheduled", "start_at": (datetime.now(UTC) + timedelta(days=1)).isoformat(),
+            "device_grace_seconds": value,
+        })
+    assert "device_grace_seconds" in error.value.messages
+
+
+def test_device_grace_applies_only_to_scheduled_runs_and_fits_the_deadline():
+    schema = SessionRunExecutionSchema()
+    with pytest.raises(ValidationError, match="device_grace_seconds"):
+        schema.load({"mode": "immediate", "device_grace_seconds": 0})
+    scheduled = {"mode": "scheduled", "start_at": "9999-12-31T23:59:57Z"}
+    assert schema.load(scheduled | {"device_grace_seconds": 2})["device_grace_seconds"] == 2
+    with pytest.raises(ValidationError, match="device_grace_seconds"):
+        schema.load(scheduled | {"device_grace_seconds": 3})
 
 
 def test_manifest_duration_hash_and_roundtrip():
@@ -268,10 +313,12 @@ def test_stop_pending_schedule_is_idempotent_and_never_launches(app):
     with app.app_context():
         session = SessionRepository().create({"name": "Future", "status": SessionStatus.SCHEDULED,
             "scheduled_for": datetime.now(UTC) + timedelta(hours=1), "schedule": {"mode": "once"}})
+        planned = session.scheduled_for
         sessions.stop_managed(session.id, MustNotLaunch())
         sessions.stop_managed(session.id, MustNotLaunch())
         assert session.status == SessionStatus.COMPLETED
-        assert session.scheduled_for is None
+        assert session.scheduled_for == planned
+        assert SessionRepository().due_scheduled(planned + timedelta(hours=1)) == []
         assert session.started_at is None and session.ended_at is None
         operation = db.session.scalar(db.select(Operation))
         assert operation.details["stop_reason"] == "user_stop"

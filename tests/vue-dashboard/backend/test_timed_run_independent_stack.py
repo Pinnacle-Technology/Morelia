@@ -105,19 +105,42 @@ def stack(tmp_path):
         process.wait(timeout=10)
         log.close()
 
-def test_real_process_duration_and_sample_bounds(stack):
+@pytest.mark.parametrize("mode", ["immediate", "scheduled"])
+def test_real_process_duration_and_sample_bounds(stack, mode):
     base, directory, payload, process = stack
     duration = int(os.environ.get("TIMED_ACCEPTANCE_SECONDS", "6"))
-    payload.update(idempotency_key="independent-normal", execution={"mode": "immediate", "duration_seconds": duration})
+    execution = {"mode": mode, "duration_seconds": duration}
+    start_at = None
+    if mode == "scheduled":
+        start_at = datetime.now(timezone.utc) + timedelta(seconds=6)
+        execution["start_at"] = start_at.isoformat()
+        execution["device_grace_seconds"] = 45
+        (directory / "device-unavailable").touch()
+    payload.update(idempotency_key="independent-normal", execution=execution)
     status, session = request(base, "/api/v1/session-runs", payload)
     (directory / "create-response.json").write_text(json.dumps({"status": status, "body": session}, indent=2))
     assert status == 202, session
+    if start_at is not None:
+        assert session["status"] == "scheduled" and session["started_at"] is None, session
+        assert utc(session["scheduled_for"]) == start_at.timestamp()
+        assert session["duration_seconds"] == duration
+        with sqlite3.connect(directory / "stack.sqlite3") as connection:
+            claims = connection.execute("SELECT claim_state, claimed_session_id FROM device_configs").fetchall()
+        assert claims and all(claim == ("free", None) for claim in claims), claims
+        def waiting_for_device():
+            _, detail = request(base, f'/api/v1/sessions/{session["id"]}')
+            return detail if detail["schedule"].get("waiting_for_device") else None
+        pending = wait_for(waiting_for_device, 25)
+        assert pending["status"] == "scheduled" and pending["started_at"] is None
+        assert pending["schedule"]["device_grace_seconds"] == 45
+        assert not list((directory / "outboxes").glob("*.sqlite3"))
+        (directory / "device-unavailable").unlink()
     session_id = session["id"]
     def terminal():
         code, body = request(base, f"/api/v1/sessions/{session_id}")
         (directory / "latest-session.json").write_text(json.dumps(body, indent=2))
         return body if body.get("status") == "completed" else None
-    final = wait_for(terminal, duration + 20)
+    final = wait_for(terminal, duration + (40 if start_at is not None else 20))
     assert final["started_at"] and final["ended_at"], final
     status, detail = request(base, f"/api/v1/sessions/{session_id}/status")
     (directory / "final-status.json").write_text(json.dumps(detail, indent=2))
@@ -129,6 +152,11 @@ def test_real_process_duration_and_sample_bounds(stack):
     assert any(event["event"] == "first_sample" for event in events)
     assert any(event["event"] == "command" and event["command"] == 6 and event["payload"] == "00" for event in events)
     first_transport_sample = min(event["utc"] for event in events if event["event"] == "first_sample")
+    if start_at is not None:
+        stream_starts = [event["utc"] for event in events
+                         if event["event"] == "command" and event["command"] == 6 and event["payload"] != "00"]
+        assert stream_starts and min(stream_starts) >= start_at.timestamp(), stream_starts
+        assert first_transport_sample - start_at.timestamp() > 1.5
     assert first_transport_sample - .25 <= utc(final["started_at"]) <= first_transport_sample + .25, (
         "First arrival UTC must describe receipt after physical transport produces data",
         first_transport_sample, final["started_at"],
@@ -375,11 +403,16 @@ def test_manual_expiry_race_and_repeated_terminal_replay(stack, offset):
     assert request(base, path)[1] == final, "Conflicting duplicate event mutated accepted sample evidence"
     (directory / "final-status.json").write_text(json.dumps(after, indent=2))
 
-@pytest.mark.parametrize("cancel_offset", [None, -.1, .1])
-def test_scheduled_manual_stop_prevents_real_dispatch(stack, cancel_offset):
+@pytest.mark.parametrize(("cancel_offset", "duration_seconds"), [
+    (None, None), (-.1, None), (.1, None), (None, 6),
+])
+def test_scheduled_manual_stop_prevents_real_dispatch(stack, cancel_offset, duration_seconds):
     base, directory, payload, process = stack
     start_at = datetime.now(timezone.utc) + timedelta(seconds=6)
-    payload.update(idempotency_key="independent-scheduled-stop", execution={"mode": "scheduled", "start_at": start_at.isoformat()})
+    execution = {"mode": "scheduled", "start_at": start_at.isoformat()}
+    if duration_seconds is not None:
+        execution["duration_seconds"] = duration_seconds
+    payload.update(idempotency_key="independent-scheduled-stop", execution=execution)
     code, session = request(base, "/api/v1/session-runs", payload)
     assert code == 202 and session["status"] == "scheduled", session
     path = f'/api/v1/sessions/{session["id"]}'
@@ -516,13 +549,14 @@ def test_duration_wire_validation_is_strict_and_creates_no_runs(stack):
     base, directory, payload, process = stack
     invalid = [None, True, False, "60", 1.5, 0, -1, 10**12]
     evidence = []
-    for index, duration in enumerate(invalid):
-        body = {**payload, "idempotency_key": f"invalid-duration-{index}", "execution": {"mode": "immediate", "duration_seconds": duration}}
-        code, response = request(base, "/api/v1/session-runs", body)
-        evidence.append({"input": duration, "status": code, "response": response})
-        assert code == 422, evidence[-1]
-    body = {**payload, "idempotency_key": "invalid-scheduled-duration", "execution": {"mode": "scheduled", "start_at": (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat(), "duration_seconds": 60}}
-    assert request(base, "/api/v1/session-runs", body)[0] == 422
+    future = (datetime.now(timezone.utc) + timedelta(minutes=1)).isoformat()
+    for timing in [{"mode": "immediate"}, {"mode": "scheduled", "start_at": future}]:
+        for index, duration in enumerate(invalid):
+            execution = {**timing, "duration_seconds": duration}
+            body = {**payload, "idempotency_key": f"invalid-{timing['mode']}-{index}", "execution": execution}
+            code, response = request(base, "/api/v1/session-runs", body)
+            evidence.append({"execution": execution, "status": code, "response": response})
+            assert code == 422, evidence[-1]
     assert request(base, "/api/v1/sessions/")[1] == []
     assert not list((directory / "outboxes").glob("*.sqlite3"))
     (directory / "validation-evidence.json").write_text(json.dumps(evidence, indent=2))

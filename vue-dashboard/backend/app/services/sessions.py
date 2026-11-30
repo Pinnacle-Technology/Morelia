@@ -26,9 +26,19 @@ from app.control.event_poller import telemetry_freshness
 from app.control.orphan_teardown import AdministrativeStopEvidence, ownership_teardown_confirmed
 from app.database import db, transaction
 from app.domain.duration import validate_duration_seconds
-from app.domain.enums import OperationState, PolicyMode, SessionStatus, RuntimeOwnershipState, WatchdogProcessState
+from app.domain.scheduling import DEFAULT_DEVICE_GRACE_SECONDS, validate_device_grace_seconds
+from app.domain.enums import (
+    OperationState,
+    PolicyMode,
+    RuntimeOwnershipState,
+    SessionStatus,
+    WatchdogProcessState,
+)
 from app.domain.errors import (
     CommandInFlight,
+    DeviceClaimConflict,
+    DeviceConfigNotFound,
+    DeviceConfigNotFree,
     EmptySession,
     InvalidSessionEntry,
     InvalidTransition,
@@ -292,8 +302,6 @@ def _scheduled_requirements(session: Session) -> list[dict]:
         if config is None:
             # Materialization normally proves this, but keep the snapshot
             # builder safe when called directly or under a delete race.
-            from app.domain.errors import DeviceConfigNotFound
-
             raise DeviceConfigNotFound(config_id)
         device_type = (
             str(config.device_type.value)
@@ -380,13 +388,30 @@ def create_run(data: dict, *, supervisor=None) -> Session:
     the original row; reusing the key with different input is a typed conflict.
     """
     execution = dict(data["execution"])
+    mode = execution.get("mode")
+    if mode not in {"immediate", "scheduled"}:
+        raise InvalidSessionEntry("mode", "must be immediate or scheduled")
+    scheduled_for = None
+    if mode == "scheduled":
+        start_at = execution.get("start_at")
+        if not isinstance(start_at, datetime):
+            raise InvalidSessionEntry("start_at", "a scheduled run requires a start time")
+        try:
+            scheduled_for = start_at.astimezone(UTC) if start_at.tzinfo else start_at.replace(tzinfo=UTC)
+        except OverflowError as exc:
+            raise InvalidSessionEntry("start_at", "start time is outside the UTC datetime range") from exc
+        device_grace_seconds = execution.get("device_grace_seconds", DEFAULT_DEVICE_GRACE_SECONDS)
+        try:
+            validate_device_grace_seconds(device_grace_seconds, start_at=scheduled_for)
+        except ValueError as exc:
+            raise InvalidSessionEntry("device_grace_seconds", str(exc)) from exc
+    elif "device_grace_seconds" in execution:
+        raise InvalidSessionEntry("device_grace_seconds", "is only supported for scheduled runs")
     if "duration_seconds" in execution:
         try:
-            validate_duration_seconds(execution["duration_seconds"])
+            validate_duration_seconds(execution["duration_seconds"], start_at=scheduled_for)
         except ValueError as exc:
             raise InvalidSessionEntry("duration_seconds", str(exc)) from exc
-        if execution.get("mode") != "immediate":
-            raise InvalidSessionEntry("duration_seconds", "is only supported for immediate runs")
     request_key = str(data["idempotency_key"])
     fingerprint = _run_request_fingerprint(data)
     existing = _repo.get_by_creation_request_key(request_key)
@@ -395,16 +420,13 @@ def create_run(data: dict, *, supervisor=None) -> Session:
             raise SessionRunRequestConflict(request_key)
         return existing
 
-    execution = dict(data["execution"])
     create_data = {
         key: value
         for key, value in data.items()
         if key not in {"execution", "force", "idempotency_key", "schedule"}
     }
     create_data["duration_seconds"] = execution.get("duration_seconds")
-    if execution["mode"] == "scheduled":
-        start_at = execution["start_at"]
-        aware = start_at if start_at.tzinfo else start_at.replace(tzinfo=UTC)
+    if scheduled_for is not None:
         session, created = _create_idempotent_run_session(
             create_data,
             status=SessionStatus.SCHEDULED,
@@ -417,11 +439,12 @@ def create_run(data: dict, *, supervisor=None) -> Session:
             schedule = {
                 "mode": "once",
                 "fallback_policy": "closest_compatible",
+                "device_grace_seconds": device_grace_seconds,
                 "requirements": _scheduled_requirements(session),
             }
             with transaction():
                 session.schedule = schedule
-                session.scheduled_for = aware
+                session.scheduled_for = scheduled_for
             return session
         except Exception:
             _repo.delete(session.id)
@@ -556,46 +579,72 @@ def _apply_scheduled_configuration(requirement: Mapping, result: Mapping) -> Non
     )
 
 
+def _lock_schedule_for_device_write(session_id: int, token: str) -> None:
+    locked = db.session.execute(db.update(Session).where(
+        Session.id == session_id,
+        Session.status == SessionStatus.SCHEDULED,
+        Session.schedule_claim_token == token,
+    ).values(schedule_claim_token=token))
+    if locked.rowcount != 1:
+        raise CommandInFlight(session_id)
+
+
+def _device_grace_expired(scheduled_for: datetime, grace_seconds: int, now: datetime) -> bool:
+    planned = scheduled_for if scheduled_for.tzinfo else scheduled_for.replace(tzinfo=UTC)
+    return (now - planned) // timedelta(seconds=1) >= grace_seconds
+
+
+def _handle_missing_devices(session: Session, token: str, schedule: dict, unresolved: list[int], now: datetime) -> Session:
+    grace = schedule.get("device_grace_seconds", 0)
+    if grace and not _device_grace_expired(session.scheduled_for, grace, now):
+        changes = {"schedule": {**schedule, "waiting_for_device": True, "unresolved_flows": unresolved}}
+    else:
+        schedule = dict(schedule)
+        schedule.pop("waiting_for_device", None)
+        schedule.pop("unresolved_flows", None)
+        changes = {
+            "status": SessionStatus.CANCELLED,
+            "schedule": schedule,
+            "cancelled_at": now,
+            "cancellation_details": {
+                "code": "device_grace_expired" if grace else "no_compatible_device",
+                "detail": ("The wait for a compatible free device expired." if grace
+                           else "No compatible free and available device remained at start time."),
+                "unresolved_flows": unresolved,
+            },
+        }
+    _repo.update_claimed_schedule(session.id, token, now, **changes)
+    return get(session.id)
+
+
 def execute_scheduled(
     session_id: int,
     *,
     supervisor,
     discovery_service,
+    token: str,
+    now: datetime | None = None,
 ) -> Session:
     """Resolve current hardware for one leased due schedule and start it."""
     session = get(session_id)
-    if session.status is not SessionStatus.SCHEDULED:
-        raise InvalidTransition(session.status)
+    if session.status is not SessionStatus.SCHEDULED or session.schedule_claim_token != token:
+        return session
     schedule = dict(session.schedule or {})
     requirements = list(schedule.get("requirements") or [])
+    waiting = schedule.get("waiting_for_device", False)
+    grace = schedule.get("device_grace_seconds", 0)
+    observed_at = now or datetime.now(UTC)
+    if waiting and _device_grace_expired(session.scheduled_for, grace, observed_at):
+        return _handle_missing_devices(session, token, schedule, schedule["unresolved_flows"], observed_at)
     pool = build_pool_rows(discovery_service.scan().devices)
     selected, unresolved = _resolve_scheduled_assignments(
         requirements,
         pool,
     )
-    if unresolved:
-        now = datetime.now(UTC)
-        details = {
-            "code": "no_compatible_device",
-            "detail": "No compatible free and available device remained at start time.",
-            "unresolved_flows": unresolved,
-            "cancelled_at": now.isoformat(),
-        }
-        schedule["cancellation"] = details
-        with transaction():
-            session.status = SessionStatus.CANCELLED
-            session.cancellation_details = details
-            session.cancelled_at = now
-            session.schedule = schedule
-            session.schedule_claim_token = None
-            session.schedule_claim_expires_at = None
-        return session
-
+    observed_at = now or datetime.now(UTC)
+    if unresolved or (waiting and _device_grace_expired(session.scheduled_for, grace, observed_at)):
+        return _handle_missing_devices(session, token, schedule, unresolved or schedule["unresolved_flows"], observed_at)
     selected_by_flow = {item["flow_index"]: item for item in selected}
-    for requirement in requirements:
-        result = selected_by_flow[int(requirement["flow_index"])]
-        _apply_scheduled_configuration(requirement, result)
-
     flows = [dict(flow) for flow in (session.device_flows or [])]
     resolved_requirements: list[dict] = []
     for requirement in requirements:
@@ -611,14 +660,29 @@ def execute_scheduled(
                 "match": result["match"],
             }
         )
-    schedule["requirements"] = resolved_requirements
-    with transaction():
-        session.device_flows = flows
-        session.schedule = schedule
-        session.schedule_claim_token = None
-        session.schedule_claim_expires_at = None
-    with bound_contextvars(request_id=f"scheduled-{session_id}-{uuid4().hex}"):
-        return start_managed(session_id, supervisor)
+    resolved = {**schedule, "requirements": resolved_requirements}
+    resolved.pop("waiting_for_device", None)
+    resolved.pop("unresolved_flows", None)
+    if not _repo.update_claimed_schedule(session_id, token, observed_at, device_flows=flows, schedule=resolved):
+        return get(session_id)
+    try:
+        for requirement in requirements:
+            result = selected_by_flow[int(requirement["flow_index"])]
+            if result.get("reconfigure"):
+                with transaction():
+                    _lock_schedule_for_device_write(session_id, token)
+                    _apply_scheduled_configuration(requirement, result)
+        with bound_contextvars(request_id=f"scheduled-{session_id}-{uuid4().hex}"):
+            return start_managed(session_id, supervisor, schedule_claim_token=token)
+    except (DeviceClaimConflict, DeviceConfigNotFound, DeviceConfigNotFree) as exc:
+        missing = [item["flow_index"] for item in selected if item["device_config_id"] == exc.config_id]
+    except InvalidSessionEntry as exc:
+        if getattr(exc.__cause__, "code", None) != "not_found":
+            raise
+        missing = [index for index in selected_by_flow if exc.field == f"device_flows[{index}].device_config_id"]
+        if not missing:
+            raise
+    return _handle_missing_devices(session, token, schedule, missing, now or datetime.now(UTC))
 
 
 def execute_due_scheduled(
@@ -628,15 +692,18 @@ def execute_due_scheduled(
     now: datetime | None = None,
 ) -> list[Session]:
     """Lease and execute every due schedule once for this coordinator pass."""
+    if now is not None and now.tzinfo is None:
+        now = now.replace(tzinfo=UTC)
     current = now or datetime.now(UTC)
     results: list[Session] = []
     for due in _repo.due_scheduled(current):
         token = uuid4().hex
+        claimed_at = now or datetime.now(UTC)
         if not _repo.try_claim_schedule(
             due.id,
             token=token,
-            now=current,
-            expires_at=current + timedelta(minutes=2),
+            now=claimed_at,
+            expires_at=claimed_at + min(timedelta(minutes=2), datetime.max.replace(tzinfo=UTC) - claimed_at),
         ):
             continue
         try:
@@ -645,11 +712,14 @@ def execute_due_scheduled(
                     due.id,
                     supervisor=supervisor,
                     discovery_service=discovery_service,
+                    token=token,
+                    now=now,
                 )
             )
         except Exception:
-            _repo.release_schedule_claim(due.id, token)
             _log.exception("scheduled run execution failed", session_id=due.id)
+        finally:
+            _repo.release_schedule_claim(due.id, token)
     return results
 
 
@@ -686,6 +756,7 @@ def start_managed(
     *,
     force: bool = False,
     discard_on_predispatch_failure: bool = False,
+    schedule_claim_token: str | None = None,
 ) -> Session:
     """Start a session through a per-dataflow runtime host managed by the daemon.
     """
@@ -701,6 +772,7 @@ def start_managed(
         session_completion.require_start_allowed(session_id)
 
     original_status = session.status
+    lease_guard = [Session.schedule_claim_token == schedule_claim_token] if schedule_claim_token else []
     # One generation per session, minted on first start and never replaced.
     dataflow_id = session.dataflow_id or uuid4().hex
     watchdog_id = uuid4().hex
@@ -741,13 +813,16 @@ def start_managed(
     dispatch_attempted = False
     envelope = None
     try:
-        claimed_config_ids = _claim_device_configs(session, session_id, force=force)
+        claimed_config_ids = _claim_device_configs(
+            session, session_id, force=force, schedule_claim_token=schedule_claim_token,
+        )
         with transaction():
             session_completion.require_start_allowed(session_id)
             reserved = db.session.execute(db.update(Session).where(
                 Session.id == session_id, Session.status.in_(_STARTABLE),
                 Session.command_in_flight.is_(False),
                 ~manual_stop_requested(),
+                *lease_guard,
             ).values(command_in_flight=True,
                      dataflow_id=dataflow_id,
                      status=SessionStatus.STARTING))
@@ -825,7 +900,7 @@ def start_managed(
         db.session.refresh(session)
         cancellation_committed = session.status in {SessionStatus.STOPPING, SessionStatus.COMPLETED}
         if teardown_proven:
-            _release_device_configs(claimed_config_ids, session_id=session.id)
+            _release_device_configs(claimed_config_ids, session_id=session.id, schedule_claim_token=schedule_claim_token)
         if (
             discard_on_predispatch_failure
             and not dispatch_attempted
@@ -854,12 +929,13 @@ def start_managed(
                 rollback_status = SessionStatus.STOPPING
             else:
                 rollback_status = original_status
-            db.session.execute(db.update(Session).where(Session.id == session_id)
+            db.session.execute(db.update(Session).where(Session.id == session_id, *lease_guard)
                 .values(**rollback_values))
             # A Stop can commit after the refresh above. Preserve cancellation
             # at the actual database write, not merely in this ORM snapshot.
             db.session.execute(db.update(Session).where(
                 Session.id == session_id,
+                *lease_guard,
                 ~manual_stop_requested(),
                 Session.status.not_in([SessionStatus.STOPPING, SessionStatus.COMPLETED,
                                        SessionStatus.CANCELLED]),
@@ -1368,9 +1444,16 @@ def accept_manual_stop(session: Session) -> Operation | None:
         details.setdefault("manual_requested_at", requested_at.isoformat())
         if (session.status in _STARTABLE and not session.command_in_flight
                 and session.dataflow_id is None):
+            if session.schedule_claim_token:
+                _repo.release_unlaunched_schedule_devices(session.id)
             session.status = SessionStatus.COMPLETED
             session.schedule_claim_token = None
             session.schedule_claim_expires_at = None
+            if session.schedule and session.schedule.get("waiting_for_device"):
+                schedule = dict(session.schedule)
+                schedule.pop("waiting_for_device", None)
+                schedule.pop("unresolved_flows", None)
+                session.schedule = schedule
             session.cancelled_at = requested_at
             session.cancellation_details = {
                 "reason": "user_stop", "requested_at": details["manual_requested_at"],
@@ -1633,21 +1716,28 @@ def _device_config_ids(session: Session) -> list[int]:
     return config_ids
 
 
-def _claim_device_configs(session: Session, session_id: int, *, force: bool = False) -> list[int]:
+def _claim_device_configs(
+    session: Session, session_id: int, *, force: bool = False, schedule_claim_token: str | None = None,
+) -> list[int]:
     claimed: list[int] = []
     try:
         for config_id in _device_config_ids(session):
-            device_configs.claim(config_id, session_id, force=force, starting=True)
+            if schedule_claim_token:
+                with transaction():
+                    _lock_schedule_for_device_write(session_id, schedule_claim_token)
+                    device_configs.claim(config_id, session_id, force=force, starting=True)
+            else:
+                device_configs.claim(config_id, session_id, force=force, starting=True)
             claimed.append(config_id)
     except Exception:
-        _release_device_configs(claimed, session_id=session_id)
+        _release_device_configs(claimed, session_id=session_id, schedule_claim_token=schedule_claim_token)
         raise
     return claimed
 
 
 def _release_session_device_configs(session: Session) -> None:
-    from app.models.device_config import DeviceConfig
     from app.domain.enums import DeviceClaimState
+    from app.models.device_config import DeviceConfig
     # A duplicate terminal event may arrive after another session claimed the
     # same device. Release only the ownership proven by this session's receipt.
     with transaction():
@@ -1658,10 +1748,16 @@ def _release_session_device_configs(session: Session) -> None:
                  claim_expires_at=None))
 
 
-def _release_device_configs(config_ids: list[int], *, session_id: int) -> None:
-    from app.models.device_config import DeviceConfig
+def _release_device_configs(config_ids: list[int], *, session_id: int, schedule_claim_token: str | None = None) -> None:
     from app.domain.enums import DeviceClaimState
+    from app.models.device_config import DeviceConfig
     with transaction():
-        db.session.execute(db.update(DeviceConfig).where(
+        release = db.update(DeviceConfig).where(
             DeviceConfig.id.in_(config_ids), DeviceConfig.claimed_session_id == session_id,
-        ).values(claim_state=DeviceClaimState.FREE, claimed_session_id=None, claim_expires_at=None))
+        )
+        if schedule_claim_token is not None:
+            release = release.where(db.exists().where(
+                Session.id == session_id,
+                Session.schedule_claim_token == schedule_claim_token,
+            ))
+        db.session.execute(release.values(claim_state=DeviceClaimState.FREE, claimed_session_id=None, claim_expires_at=None))
