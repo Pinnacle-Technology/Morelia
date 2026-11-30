@@ -9,10 +9,10 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
+from functools import partial
 from pathlib import Path
 
 import pytest
-
 from app.config import TestingConfig
 from app.database import db
 from app.domain.enums import SinkType
@@ -40,6 +40,128 @@ _DF = "dataflow-final-001"
 _ST = SinkType.CSV
 _TTL = 300.0
 _RETENTION = 7 * 24 * 3600.0
+
+
+@pytest.mark.parametrize("unconfirmed_predecessor", [False, True])
+def test_legacy_repair_requires_every_recorded_owner_released(app, unconfirmed_predecessor):
+    from app.domain.enums import RuntimeOwnershipState, SessionStatus
+    from app.models.runtime_ownership import RuntimeOwnership
+    from app.models.session import Session
+    from app.services.output_finalization import (
+        OutputReconciliationRefused,
+        _require_repairable_session,
+    )
+
+    with app.app_context():
+        session = Session(name="Released legacy run", status=SessionStatus.COMPLETED)
+        db.session.add(session)
+        db.session.flush()
+        owner = RuntimeOwnership(
+            runtime_id="current-runtime", session_id=session.id, dataflow_id="recording-flow",
+            manifest_hash="manifest", state=RuntimeOwnershipState.STOPPED,
+            watchdog_id="current-watchdog", watchdog_exit_details={"teardown_confirmed": True},
+        )
+        db.session.add(owner)
+        if unconfirmed_predecessor:
+            db.session.add(RuntimeOwnership(
+                runtime_id="previous-runtime", session_id=session.id, dataflow_id="recording-flow",
+                manifest_hash="manifest", state=RuntimeOwnershipState.STOPPED,
+                watchdog_id="previous-watchdog",
+            ))
+        db.session.commit()
+        session.runtime_port = 9999
+        session.runtime_token = "obsolete-copy"
+        if unconfirmed_predecessor:
+            with pytest.raises(OutputReconciliationRefused):
+                _require_repairable_session(session.id)
+        else:
+            assert _require_repairable_session(session.id).id == session.id
+
+
+def test_required_claim_waits_for_release_without_rewriting_acquisition(tmp_path, app, monkeypatch):
+    from app.services import session_completion
+    with app.app_context():
+        logical = _make_logical_output(tmp_path, components=1, complete=False)
+        repo = OutputFilesRepository()
+        head = repo.get_head(logical)
+        original = (head.status, head.acquisition_state, head.termination_reason)
+        head.finalization_required = True
+        head.artifact_state = ARTIFACT_MERGE_PENDING
+        db.session.commit()
+        monkeypatch.setattr(session_completion, "output_is_released", lambda _: False)
+        assert repo.claim(logical, worker_id="worker", lease_ttl_seconds=_TTL) is None
+        monkeypatch.setattr(session_completion, "output_is_released", lambda _: True)
+        claim = repo.claim(logical, worker_id="worker", lease_ttl_seconds=_TTL)
+        assert claim and claim.finalization_required and claim.component_count == 1
+        assert (head.status, head.acquisition_state, head.termination_reason) == original
+
+
+def test_required_publish_rechecks_release_before_filesystem_mutation(tmp_path, app, monkeypatch):
+    from app.services import session_completion
+    with app.app_context():
+        logical = _make_logical_output(tmp_path, components=1)
+        repo = OutputFilesRepository()
+        head = repo.get_head(logical)
+        head.finalization_required = True
+        head.artifact_state = ARTIFACT_MERGE_PENDING
+        db.session.commit()
+        monkeypatch.setattr(session_completion, "output_is_released", lambda _: True)
+        claim = repo.claim(logical, worker_id="worker", lease_ttl_seconds=_TTL)
+        monkeypatch.setattr(session_completion, "output_is_released", lambda _: False)
+        mutations = []
+        with pytest.raises(NotFinalizable):
+            repo.publish_under_fence(logical, finalization_id=claim.finalization_id,
+                fence_token=claim.fence_token, final_output_id="unpublished",
+                publish=lambda: mutations.append(True))
+        assert mutations == []
+        assert repo.get_head(logical).canonical_path is None
+
+
+def test_manual_retry_budget_preserves_monotonic_fences(tmp_path, app):
+    with app.app_context():
+        logical = _make_logical_output(tmp_path, components=2)
+        repo = OutputFilesRepository()
+        head = repo.mark_merge_pending(logical)
+        head.finalizer_fence_token = 8
+        head.finalization_details = {"manual_retry_after_token": 8}
+        db.session.commit()
+        coordinator = FinalizationCoordinator(repository=repo, temp_dir=str(tmp_path),
+            lease_ttl_seconds=_TTL, retention_seconds=_RETENTION,
+            max_merge_attempts=2, retry_backoff_seconds=())
+        first = repo.claim(logical, worker_id="w", lease_ttl_seconds=_TTL, max_attempts=2)
+        assert first.fence_token == 9 and first.attempt_number == 1
+        assert coordinator._fail(first, reason="transient", temp_path=None, retryable=True).action == "failed"
+        second = repo.claim(logical, worker_id="w", lease_ttl_seconds=_TTL, max_attempts=2)
+        assert second.fence_token == 10 and second.attempt_number == 2
+        assert coordinator._fail(second, reason="again", temp_path=None, retryable=True).action == "blocked"
+        assert repo.get_head(logical).finalization_details["error"]["retryable"] is False
+
+
+def test_required_csv_publication_persists_verified_canonical_path(tmp_path, app, monkeypatch):
+    from app.output.pvfs_finalization import finalize_csv_output
+    from app.services import session_completion
+
+    with app.app_context():
+        logical = _make_logical_output(tmp_path, components=1, complete=False)
+        repo = OutputFilesRepository()
+        head = repo.get_head(logical)
+        original = head.path
+        Path(original).write_text("time,value\n0,1\n1,2\n")
+        head.finalization_required = True
+        head.artifact_state = ARTIFACT_MERGE_PENDING
+        db.session.commit()
+        monkeypatch.setattr(session_completion, "output_is_released", lambda _: True)
+        coordinator = FinalizationCoordinator(repository=repo, temp_dir=str(tmp_path),
+            lease_ttl_seconds=_TTL, retention_seconds=_RETENTION, heartbeat_interval_seconds=.1)
+        outcome = coordinator.finalize_once(finalize_csv_output, worker_id="w", logical_sink_id=logical)
+        assert outcome.action == "merged", outcome
+        head = repo.get_head(logical)
+        assert head.artifact_state == "merged" and head.finalization_phase is None
+        assert head.path == original and head.canonical_path != original
+        assert Path(head.canonical_path).read_bytes() == Path(original).read_bytes()
+        assert len(head.verification_sha256) == 64
+        assert len(head.finalization_details["components"]) == 1
+        assert head.acquisition_state != "complete"
 
 
 # ---------------------------------------------------------------------------
@@ -86,21 +208,21 @@ def _component_rows(logical: str) -> list[OutputFile]:
 
 def _good_merger(tmp_path, *, sample_count: int = 20):
     """A merger that actually writes and 'publishes' a real merged file."""
+    return partial(_write_good_merge, tmp_path=tmp_path, sample_count=sample_count)
 
-    def merge(request: MergeRequest) -> MergeResult:
-        temp = tmp_path / f"{request.logical_sink_id}.merging"
-        temp.write_bytes(b"TEMP")
-        published = tmp_path / f"{request.logical_sink_id}.merged.bin"
-        published.write_bytes(b"MERGED-ARTIFACT")
-        return MergeResult(
-            ok=True,
-            temp_path=str(temp),
-            published_path=str(published),
-            final_output_id=uuid.uuid4().hex,
-            sample_count=sample_count,
-        )
 
-    return merge
+def _write_good_merge(request: MergeRequest, *, tmp_path, sample_count) -> MergeResult:
+    temp = tmp_path / f"{request.logical_sink_id}.merging"
+    temp.write_bytes(b"TEMP")
+    published = tmp_path / f"{request.logical_sink_id}.merged.bin"
+    published.write_bytes(b"MERGED-ARTIFACT")
+    return MergeResult(
+        ok=True,
+        temp_path=str(temp),
+        published_path=str(published),
+        final_output_id=uuid.uuid4().hex,
+        sample_count=sample_count,
+    )
 
 
 def _failing_merger(tmp_path):
@@ -720,7 +842,7 @@ def test_finalizer_main_builds_production_registry_by_default(app, monkeypatch):
     )
 
     class IdleCoordinator:
-        def finalize_once(self, merger, *, worker_id):
+        def claim_next(self, **kwargs):
             return None
 
     assert entry.main(

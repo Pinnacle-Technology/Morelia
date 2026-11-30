@@ -46,8 +46,8 @@ from app.models.recovery_gap import RecoveryGap
 from app.models.runtime_manifest import RuntimeManifest
 from app.models.runtime_ownership import RuntimeOwnership
 from app.models.session import Session
-from app.repositories.runtime_ownership import RuntimeOwnershipRepository
 from app.repositories.backend_events import BackendEventRepository
+from app.repositories.runtime_ownership import RuntimeOwnershipRepository
 from app.repositories.sessions import SessionRepository, manual_stop_requested
 from app.services import (
     device_configs,
@@ -56,9 +56,10 @@ from app.services import (
     incidents,
     manifests,
     output_finalization,
-    session_activity,
-    session_templates,
     recovery_contract,
+    session_activity,
+    session_completion,
+    session_templates,
 )
 from app.services.device_list import build_pool_rows
 from app.services.operations import (
@@ -179,6 +180,9 @@ def create(
     that is reviewed and abandoned leaves nothing held.
     """
     experiments.ensure_assignable(data.get("experiment_id"))
+    mode = data.get("pvfs_finalization_mode", "separate")
+    if mode not in {"separate", "merge"}:
+        raise InvalidSessionEntry("pvfs_finalization_mode", "must be separate or merge")
 
     # The HTTP schema already requires both, but the service is also called
     # directly (CLI, tests, other services), and those callers deserve the same
@@ -219,6 +223,7 @@ def create(
         "notes": data.get("notes"),
         "schedule": data.get("schedule"),
         "duration_seconds": data.get("duration_seconds"),
+        "pvfs_finalization_mode": mode,
         "policy": PolicyMode(resolution.content["policy"]),
         "device_flows": device_flows,
         "source_template_id": template.template_id,
@@ -411,10 +416,8 @@ def create_run(data: dict, *, supervisor=None) -> Session:
         try:
             schedule = {
                 "mode": "once",
-                "start_at": aware.isoformat(),
                 "fallback_policy": "closest_compatible",
                 "requirements": _scheduled_requirements(session),
-                "cancellation": None,
             }
             with transaction():
                 session.schedule = schedule
@@ -694,10 +697,13 @@ def start_managed(
     if not session.device_flows:
         raise EmptySession(session_id)
 
+    with transaction():
+        session_completion.require_start_allowed(session_id)
+
     original_status = session.status
     # One generation per session, minted on first start and never replaced.
     dataflow_id = session.dataflow_id or uuid4().hex
-    watchdog_id = session.watchdog_id or uuid4().hex
+    watchdog_id = uuid4().hex
     request_id = _request_id("starting")
     _log.info("session_start_predispatch")
     try:
@@ -737,12 +743,13 @@ def start_managed(
     try:
         claimed_config_ids = _claim_device_configs(session, session_id, force=force)
         with transaction():
+            session_completion.require_start_allowed(session_id)
             reserved = db.session.execute(db.update(Session).where(
                 Session.id == session_id, Session.status.in_(_STARTABLE),
                 Session.command_in_flight.is_(False),
                 ~manual_stop_requested(),
-            ).values(command_in_flight=True, command_id=operation.command_id,
-                     dataflow_id=dataflow_id, watchdog_id=watchdog_id,
+            ).values(command_in_flight=True,
+                     dataflow_id=dataflow_id,
                      status=SessionStatus.STARTING))
             if reserved.rowcount != 1:
                 raise CommandInFlight(session_id)
@@ -779,10 +786,7 @@ def start_managed(
         if runtime_id is not None:
             operation = stamp_runtime_id(operation.operation_id, runtime_id)
 
-        # The readiness barrier now starts the child watchdog before the host
-        # accepts commands. The session-level watchdog UUID was minted before
-        # spawn and is not the child-process identity used for fencing, so the
-        # start envelope must target the identity discovered after spawn.
+        # Target the child discovered after spawn, not the provisional operation identity.
         envelope = prepare_command(
             command="start",
             dataflow_id=dataflow_id,
@@ -837,7 +841,7 @@ def start_managed(
         with transaction():
             rollback_values = {"command_in_flight": False}
             if publish_for_reconciliation:
-                rollback_values.update(dataflow_id=dataflow_id, watchdog_id=watchdog_id)
+                rollback_values.update(dataflow_id=dataflow_id)
             if discard_on_predispatch_failure and dispatch_attempted:
                 # Never expose a repairable pre-run record. A dispatch error is ambiguous with
                 # respect to command acceptance; proven teardown makes the run
@@ -850,8 +854,6 @@ def start_managed(
                 rollback_status = SessionStatus.STOPPING
             else:
                 rollback_status = original_status
-            if teardown_proven:
-                rollback_values.update(runtime_port=None, runtime_token=None)
             db.session.execute(db.update(Session).where(Session.id == session_id)
                 .values(**rollback_values))
             # A Stop can commit after the refresh above. Preserve cancellation
@@ -987,7 +989,7 @@ def apply_shutdown_result(
     if result is None:
         # A missing receipt is compatible only with an untracked legacy driver.
         # Cleared ports or a historical STOPPED row do not erase producer history.
-        if (session.duration_seconds is not None or session.runtime_port is not None
+        if (session.duration_seconds is not None
                 or ownership is not None or _runtimes.list_for_session(session.id)):
             raise StopProofMissing(session.dataflow_id,
                                    runtime_id=ownership.runtime_id if ownership else None)
@@ -1029,7 +1031,6 @@ def replay_shutdown_result(session: Session, ownership: RuntimeOwnership) -> Ses
 def _complete_legacy_stop(session: Session, *, stop_reason: str) -> Session:
     """Complete the explicitly qualified, untracked synchronous driver path."""
     operation = _stop_operation(session)
-    _schedule_stop_finalization(session, completion_cause=stop_reason)
     _release_session_device_configs(session)
     with transaction():
         operation.state = OperationState.SUCCEEDED
@@ -1038,10 +1039,16 @@ def _complete_legacy_stop(session: Session, *, stop_reason: str) -> Session:
             "stop_reason": stop_reason, "requested_at": datetime.now(UTC).isoformat(),
             "legacy_synchronous_stop": True,
         }
+        session.accept_recording_release(
+            operation,
+            {
+                **operation.details,
+                "teardown_confirmed": True,
+                "output_integrity_confirmed": False,
+            },
+        )
         session.command_in_flight = False
         session.status = SessionStatus.COMPLETED
-        session.runtime_port = None
-        session.runtime_token = None
     _resolve_stop_supervision_incidents(session, session.dataflow_id or f"unstarted-{session.id}")
     return session
 
@@ -1055,6 +1062,14 @@ def _complete_stop_operation(operation: Operation, details: dict) -> None:
     if details.get("teardown_confirmed") is not True:
         raise ValueError("stop completion requires confirmed teardown")
     details = dict(details)
+    recording_warnings = list((operation.details or {}).get("recording_warnings", []))
+    for warning in details.get("recording_warnings", []):
+        if warning not in recording_warnings:
+            recording_warnings.append(warning)
+    details["recording_warnings"] = recording_warnings
+    requested_at = (operation.details or {}).get("recording_completion_requested_at")
+    if requested_at is not None:
+        details.setdefault("recording_completion_requested_at", requested_at)
     if operation.error_code or operation.error_message:
         details.setdefault("previous_stop_error", {
             "code": operation.error_code, "message": operation.error_message,
@@ -1195,7 +1210,7 @@ def _interrupt_session_outputs(session_id: int) -> None:
         if output.acquisition_state != "complete":
             output.acquisition_state = "interrupted"
         output.termination_reason = output.termination_reason or "forced"
-        if output.artifact_state in {"merge_pending", "merging"}:
+        if not output.finalization_required and output.artifact_state in {"merge_pending", "merging"}:
             output.artifact_state = "merge_blocked"
 
 
@@ -1205,20 +1220,19 @@ def _complete_proven_stop(session: Session, operation: Operation, details: dict)
     Receipt authentication and the all-owner check remain with each evidence
     source. Both sources share these output, operation and claim mutations.
     """
-    from app.models.device_config import DeviceConfig
     from app.domain.enums import DeviceClaimState
+    from app.models.device_config import DeviceConfig
 
     _complete_stop_operation(operation, details)
     if details.get("output_integrity_confirmed") is not True:
         _interrupt_session_outputs(session.id)
+    session.accept_recording_release(operation, details)
     db.session.execute(db.update(DeviceConfig).where(
         DeviceConfig.claimed_session_id == session.id,
     ).values(claim_state=DeviceClaimState.FREE, claimed_session_id=None,
              claim_expires_at=None))
     session.status = SessionStatus.COMPLETED
     session.command_in_flight = False
-    session.runtime_port = None
-    session.runtime_token = None
 
 
 def reconcile_terminal_run(session_id: int, event, supervisor=None) -> Session:
@@ -1321,13 +1335,12 @@ def reconcile_terminal_run(session_id: int, event, supervisor=None) -> Session:
             session.status = SessionStatus.STOPPING
         if current:
             session.command_in_flight = False
+            session.request_finalization(operation)
         if releasable and finished and details.get("teardown_confirmed") is True:
             _complete_proven_stop(session, operation, details)
 
     evidence = operation.details or {}
     if releasable and finished and evidence.get("teardown_confirmed") is True:
-        if evidence.get("output_integrity_confirmed") is True:
-            _schedule_stop_finalization(session, completion_cause=evidence["stop_reason"])
         incidents.evaluate_operation_success(operation)
         _resolve_stop_supervision_incidents(session, event.dataflow_id)
     elif finished and current:
@@ -1356,7 +1369,6 @@ def accept_manual_stop(session: Session) -> Operation | None:
         if (session.status in _STARTABLE and not session.command_in_flight
                 and session.dataflow_id is None):
             session.status = SessionStatus.COMPLETED
-            session.scheduled_for = None
             session.schedule_claim_token = None
             session.schedule_claim_expires_at = None
             session.cancelled_at = requested_at
@@ -1371,6 +1383,9 @@ def accept_manual_stop(session: Session) -> Operation | None:
         else:
             session.status = SessionStatus.STOPPING
         operation.details = details
+        session.request_finalization(operation)
+        if details.get("non_launch_confirmed") is True:
+            session.accept_recording_release(operation, details)
     return operation
 
 
@@ -1400,7 +1415,7 @@ def stop_managed(session_id: int, supervisor, *, force: bool = False) -> Session
             })
             ownership.details = owner_details
     envelope = prepare_command(command="stop", dataflow_id=dataflow_id,
-        watchdog_id=(ownership.watchdog_id if ownership is not None else None) or session.watchdog_id or uuid4().hex,
+        watchdog_id=(ownership.watchdog_id if ownership is not None else None) or operation.watchdog_id or uuid4().hex,
         command_id=operation.command_id, runtime_id=ownership.runtime_id if ownership is not None else None)
     try:
         with transaction():
@@ -1546,7 +1561,7 @@ def _recover(
             },
         )
 
-    watchdog_id = _active_watchdog_id(dataflow_id) or session.watchdog_id or uuid4().hex
+    watchdog_id = _active_watchdog_id(dataflow_id) or uuid4().hex
     request_id = _request_id("recovering")
     recovery_id = uuid4().hex
     active_runtime_id = resolve_runtime_id(dataflow_id)
@@ -1593,9 +1608,6 @@ def _recover(
             error_message=str(exc),
         )
         raise
-
-    with transaction():
-        session.command_id = envelope.correlation.command_id
 
     return session
 

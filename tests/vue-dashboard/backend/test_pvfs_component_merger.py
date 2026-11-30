@@ -582,7 +582,8 @@ def test_pvfs_merger_is_registered(app):
     with app.app_context():
         registry = build_default_merger_registry()
         assert "pvfs" in registry
-        assert resolve_merger(registry, "pvfs") is pvfs_staging_merger
+        from app.output.pvfs_finalization import finalize_pvfs_output
+        assert resolve_merger(registry, "pvfs") is finalize_pvfs_output
         # Registered alongside packet 17's edf merger, not instead of it.
         assert "edf" in registry
 

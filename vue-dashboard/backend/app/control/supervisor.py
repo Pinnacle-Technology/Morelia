@@ -618,7 +618,6 @@ class HostSupervisor:
                     state=watchdog_state,
                 )
         self._ownerships.mark_running(runtime_id, pid=runtime_pid, port=port)
-        self._sessions.set_runtime_host_identity(session, port=port, token=token)
 
         self._children[dataflow_id] = _ChildEntry(
             proc=proc,
@@ -734,15 +733,11 @@ class HostSupervisor:
             if envelope is not None:
                 stop_envelope = envelope
             else:
-                # No caller-supplied envelope (e.g. daemon-shutdown's stop_all()):
-                # target the runtime's actual actively-tracked watchdog process
-                # identity when one is known, not session.watchdog_id — a
-                # WatchdogProcessDriver-backed host 400-rejects a command naming
-                # the wrong identity (see sessions._active_watchdog_id).
+                # Shutdown targets the watchdog belonging to this runtime.
                 ownership = self._ownerships.get(entry.runtime_id)
                 active_watchdog_id = (
                     ownership.watchdog_id if ownership is not None else None
-                ) or session.watchdog_id or "supervisor"
+                ) or "supervisor"
                 stop_envelope = CommandEnvelope(
                     command="stop",
                     stop_reason="application_shutdown",
@@ -869,7 +864,6 @@ class HostSupervisor:
             raise StopProofMissing(dataflow_id, runtime_id=entry.runtime_id)
 
         self._ownerships.mark_stopped(entry.runtime_id)
-        self._sessions.clear_runtime_host_identity(session)
         self._schedule_multi_owner_projection(session)
         return stop_result
 
@@ -1383,39 +1377,17 @@ class HostSupervisor:
             return []
 
     def _complete_shutdown_session(self, session: Session) -> None:
-        """Close a session's lifecycle after its runtime host is torn down for good.
-
-        ``stop()`` only tears down the *process* and clears the runtime columns;
-        it is the low-level primitive shared by every stop path. Finishing the
-        *session* — marking it COMPLETED and releasing its device-config claims
-        — is an additional step required whenever a host is torn down without
-        an operator-initiated stop of that specific session: daemon
-        ``shutdown``, and ``_abandon_recovery`` giving up on a runtime that
-        will never come back. Without this the session lingers ACTIVE with no
-        runtime host, and its devices stay CLAIMED — so the next session that
-        needs one of them fails with DeviceConfigNotFree.
-        """
+        """Complete the session and release its claims after confirmed runtime teardown."""
         with transaction():
             session.status = SessionStatus.COMPLETED
             session.command_in_flight = False
-            session.runtime_port = None
-            session.runtime_token = None
         from app.services.sessions import _release_session_device_configs
         _release_session_device_configs(session)
 
     def reconcile(
         self, sessions: list[Session], *, adopt_only: bool = False
     ) -> dict[str, list]:
-        """Reattach to live hosts or spawn fresh on daemon boot.
-
-        Called once at daemon startup.  For each session whose DB row still
-        holds a ``runtime_port``, probe ``GET /status``.  If the host answers
-        and its identity matches the session, adopt it in memory without
-        spawning — the double-spawn guard.  If the probe fails or the identity
-        does not match, spawn a fresh host.
-
-        Dataflows already tracked in the in-memory registry are skipped.
-        """
+        """Adopt recorded runtime owners or reconcile their recovery after daemon restart."""
         from app.services.reconciliation import teardown_reconciliation_due
         report: dict[str, list] = {"adopted": [], "uncertain": []}
         self.replay_watchdog_outboxes()
@@ -1439,18 +1411,25 @@ class HostSupervisor:
                     )
                 continue
 
-            port = session.runtime_port
-            token = session.runtime_token
             # UNCERTAIN is not operational, but it is still authoritative
             # recovery evidence. Dropping it here bypasses the recovery
             # coordinator and turns a bounded restart into an unguarded spawn.
             ownership = self._ownerships.unresolved_for_dataflow(dataflow_id)
+            if ownership is None:
+                report["uncertain"].append({
+                    "dataflow_id": dataflow_id,
+                    "runtime_id": None,
+                    "reason": "restart_ownership_missing",
+                })
+                continue
+            port = ownership.port
+            token = ownership.token
 
             if port is None:
                 _log.info(
                     "reconcile: skipped",
                     dataflow_id=dataflow_id,
-                    reason="session_has_no_runtime_port",
+                    reason="runtime_owner_has_no_port",
                     active_ownership=ownership.runtime_id if ownership else None,
                 )
                 continue

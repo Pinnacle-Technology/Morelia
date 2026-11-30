@@ -119,7 +119,7 @@ class RuntimeOwnershipRepository:
                 RuntimeOwnership.dataflow_id == dataflow_id,
                 RuntimeOwnership.state.in_(ACTIVE_RUNTIME_STATES),
             )
-            .order_by(RuntimeOwnership.started_at.desc())
+            .order_by(RuntimeOwnership.started_at.desc(), RuntimeOwnership.id.desc())
         ).first()
 
     def unresolved_for_dataflow(self, dataflow_id: str) -> RuntimeOwnership | None:

@@ -49,6 +49,10 @@ flask --app app run --debug
 
 ## Operational rules
 
+The [Stop and recording completion reference](STOP_RECORDING_COMPLETION.md)
+maps the release, PVFS recovery, verification, retry, and Start admission flow
+to its implementation. Deployment requires migrations through `0003`.
+
 For Windows resource failures or recording stalls, use the opt-in
 [resource diagnostic probe](tools/diagnose_resources.md). It records system and
 process counters alongside PVFS progress without opening acquisition devices.

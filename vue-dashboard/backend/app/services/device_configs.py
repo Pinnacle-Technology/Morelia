@@ -24,7 +24,11 @@ from sqlalchemy import and_, inspect, or_
 from app.database import db, transaction
 from app.domain.connections import validate_device_connection
 from app.domain.enums import (
-    DeviceClaimState, DeviceType, RuntimeOwnershipState, SessionStatus, WatchdogProcessState,
+    DeviceClaimState,
+    DeviceType,
+    RuntimeOwnershipState,
+    SessionStatus,
+    WatchdogProcessState,
 )
 from app.domain.errors import (
     DeviceClaimConflict,
@@ -36,6 +40,7 @@ from app.domain.errors import (
 )
 from app.models.device_config import DeviceConfig
 from app.models.device_template import DeviceTemplate
+from app.models.operation import Operation
 from app.models.runtime_ownership import RuntimeOwnership
 from app.models.session import Session
 from app.repositories.device_configs import DeviceConfigRepository
@@ -361,16 +366,13 @@ def _release_is_safe():
     safe_session = db.select(Session.id).where(
         Session.id == DeviceConfig.claimed_session_id,
         Session.command_in_flight.is_(False),
-        Session.runtime_port.is_(None),
-        Session.runtime_token.is_(None),
         or_(
             Session.status.in_((SessionStatus.COMPLETED, SessionStatus.CANCELLED)),
             and_(
                 Session.status.in_((SessionStatus.PREPARING, SessionStatus.SCHEDULED)),
-                Session.command_id.is_(None),
                 Session.dataflow_id.is_(None),
-                Session.watchdog_id.is_(None),
                 Session.started_at.is_(None),
+                ~db.select(Operation.id).where(Operation.session_id == Session.id).exists(),
                 ~db.select(RuntimeOwnership.id).where(
                     RuntimeOwnership.session_id == Session.id,
                 ).exists(),

@@ -34,7 +34,7 @@ def database(tmp_path):
 
 def run(*, claim=True, state=RuntimeOwnershipState.UNCERTAIN):
     session = Session(name="cleanup", status=SessionStatus.STOPPING, dataflow_id="flow",
-                      watchdog_id="watchdog", device_flows=[], command_in_flight=False)
+                      device_flows=[], command_in_flight=False)
     db.session.add(session)
     db.session.flush()
     owner = RuntimeOwnership(runtime_id="runtime", session_id=session.id,
@@ -95,7 +95,7 @@ def test_negative_receipt_stop_retries_and_preserves_original_identity(database)
     assert session.status == SessionStatus.COMPLETED
 
 
-def test_administrative_projection_replay_preserves_receipt_and_blocks_outputs(database):
+def test_administrative_projection_replay_preserves_receipt_and_queues_verification(database):
     session, owner, config = run()
     output = OutputFile(session_id=session.id, output_id="output", logical_sink_id="sink",
                         dataflow_id="flow", sink_type="csv", path="component.csv",
@@ -117,7 +117,8 @@ def test_administrative_projection_replay_preserves_receipt_and_blocks_outputs(d
     assert operation.details["output_integrity_confirmed"] is False
     assert operation.details["errors"] == original["errors"]
     assert output.acquisition_state == "interrupted"
-    assert output.artifact_state == "merge_blocked"
+    assert output.artifact_state == "merge_pending"
+    assert output.finalization_required is True
     assert output.termination_reason == "forced"
     assert session.started_at is None and session.ended_at is None
     assert config.claimed_session_id is None
@@ -130,14 +131,14 @@ def test_historical_administrative_proof_cannot_stop_newer_owner(database):
                              state=RuntimeOwnershipState.RUNNING,
                              started_at=datetime.now(UTC) + timedelta(seconds=1))
     session.status = SessionStatus.ACTIVE
-    session.runtime_port = 51111
+    newer.port = 51111
     session.command_in_flight = True
     db.session.add(newer)
     db.session.commit()
     sessions.apply_administrative_stop_evidence(session, proof(owner), owner)
     assert newer.state == RuntimeOwnershipState.RUNNING
     assert session.status == SessionStatus.ACTIVE
-    assert session.runtime_port == 51111 and session.command_in_flight is True
+    assert newer.port == 51111 and session.command_in_flight is True
     assert config.claimed_session_id == session.id
     assert owner.state == RuntimeOwnershipState.STOPPED
     operation = db.session.scalar(db.select(Operation))

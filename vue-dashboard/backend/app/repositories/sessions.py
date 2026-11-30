@@ -90,13 +90,10 @@ class SessionRepository:
                 policy=data.get("policy", PolicyMode.RECOMMEND),
                 experiment_id=data.get("experiment_id"),
                 notes=(str(data.get("notes")).strip() or None) if data.get("notes") is not None else None,
-                schedule=data.get("schedule"),
                 duration_seconds=data.get("duration_seconds"),
-                scheduled_for=data.get("scheduled_for"),
+                pvfs_finalization_mode=data.get("pvfs_finalization_mode", "separate"),
                 schedule_claim_token=data.get("schedule_claim_token"),
                 schedule_claim_expires_at=data.get("schedule_claim_expires_at"),
-                cancellation_details=data.get("cancellation_details"),
-                cancelled_at=data.get("cancelled_at"),
                 device_flows=data.get("device_flows") or [],
                 source_template_id=source_template_id,
                 source_template_name=source_template_name or None,
@@ -105,6 +102,12 @@ class SessionRepository:
                 source_template_snapshot=data.get("source_template_snapshot"),
                 creation_request_key=data.get("creation_request_key"),
                 creation_request_fingerprint=data.get("creation_request_fingerprint"),
+            )
+            row.configure_schedule(
+                data.get("schedule"),
+                scheduled_for=data.get("scheduled_for"),
+                cancellation=data.get("cancellation_details"),
+                cancelled_at=data.get("cancelled_at"),
             )
             db.session.add(row)
             db.session.flush()
@@ -271,22 +274,6 @@ class SessionRepository:
                 )
         return history
 
-    def set_runtime_host_identity(
-        self,
-        session: Session,
-        *,
-        port: int,
-        token: str | None,
-    ) -> None:
-        with transaction():
-            session.runtime_port = port
-            session.runtime_token = token
-
-    def clear_runtime_host_identity(self, session: Session) -> None:
-        with transaction():
-            session.runtime_port = None
-            session.runtime_token = None
-
     def try_acquire_in_flight_lock(self, session_id: int) -> bool:
         """Atomic CAS: set command_in_flight=True only where it is currently False.
 
@@ -333,10 +320,7 @@ class SessionRepository:
         return db.session.scalars(
             db.select(Session).where(
                 Session.dataflow_id.isnot(None),
-                db.or_(
-                    Session.runtime_port.isnot(None),
-                    db.exists().where(RuntimeOwnership.session_id == Session.id),
-                ),
+                db.exists().where(RuntimeOwnership.session_id == Session.id),
                 Session.status.in_(
                     (
                         SessionStatus.STARTING,

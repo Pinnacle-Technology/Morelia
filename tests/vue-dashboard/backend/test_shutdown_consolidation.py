@@ -56,8 +56,7 @@ def runtime(tmp_path, monkeypatch):
         db.create_all()
         supervisor = HostSupervisor()
         session = Session(name="shutdown oracle", status=SessionStatus.STOPPING,
-            dataflow_id="oracle-flow", watchdog_id="oracle-watchdog", device_flows=[],
-            runtime_port=43210, runtime_token="test-token", command_in_flight=False)
+            dataflow_id="oracle-flow", device_flows=[], command_in_flight=False)
         db.session.add(session)
         db.session.flush()
         config = DeviceConfig(device_type=DeviceType.POD8206HR,
@@ -73,7 +72,8 @@ def runtime(tmp_path, monkeypatch):
         manifest = supervisor._manifest_for_reconcile(session, session.dataflow_id)
         owner = RuntimeOwnership(runtime_id="oracle-runtime", session_id=session.id,
             dataflow_id=session.dataflow_id, manifest_hash=manifest.hash,
-            watchdog_id=session.watchdog_id, pid=987650, watchdog_pid=987651,
+            watchdog_id="oracle-watchdog", pid=987650, watchdog_pid=987651,
+            port=43210, token="test-token",
             state=RuntimeOwnershipState.UNCERTAIN, watchdog_exit_details=_receipt())
         outputs = []
         for index in range(2):
@@ -119,14 +119,11 @@ def _operation():
     return db.session.scalar(db.select(Operation).where(Operation.command == "stop"))
 
 
-def _assert_outputs_blocked(runtime):
+def _assert_outputs_queued_for_verification(runtime):
     output_finalization.reconcile_completed_session_acquisitions()
     assert [row.acquisition_state for row in runtime.outputs] == ["interrupted", "interrupted"]
-    assert all(row.artifact_state == "merge_blocked" for row in runtime.outputs)
-    coordinator = output_finalization.FinalizationCoordinator(
-        temp_dir=str(runtime.tmp_path / "merge"), lease_ttl_seconds=30, retention_seconds=60)
-    assert coordinator.finalize_once(lambda request: pytest.fail("unclean output reached merger"),
-        worker_id="oracle-finalizer", logical_sink_id="oracle-output") is None
+    assert runtime.outputs[0].artifact_state == "merge_pending"
+    assert runtime.outputs[0].finalization_required is True
     assert all(row.final_output_id is None for row in runtime.outputs)
     assert all((runtime.tmp_path / f"component-{index}.edf").read_bytes()
         == b"unaltered interrupted component" for index in range(2))
@@ -151,7 +148,7 @@ def test_administrative_shutdown_keeps_integrity_failure_across_entry_points(run
     assert operation.details["warnings"]
     assert db.session.scalar(db.select(db.func.count()).select_from(BackendEvent).where(
         BackendEvent.event_type == "runtime.stop_finished")) == 0
-    _assert_outputs_blocked(runtime)
+    _assert_outputs_queued_for_verification(runtime)
 
 
 @pytest.mark.parametrize("route", ["manual", "tracked"])

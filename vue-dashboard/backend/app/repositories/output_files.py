@@ -35,10 +35,12 @@ under concurrent SQLite writers.
 
 from __future__ import annotations
 
+import os
 import uuid
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 
 from app.database import db, transaction
 from app.domain.enums import SinkType
@@ -115,9 +117,7 @@ class NotFinalizable(Exception):
     def __init__(self, logical_sink_id: str, reason: str) -> None:
         self.logical_sink_id = logical_sink_id
         self.reason = reason
-        super().__init__(
-            f"logical output {logical_sink_id!r} is not finalizable: {reason}"
-        )
+        super().__init__(f"logical output {logical_sink_id!r} is not finalizable: {reason}")
 
 
 @dataclass(frozen=True)
@@ -139,6 +139,8 @@ class ComponentRef:
     row_offset: int
     acquisition_state: str
     termination_reason: str | None
+    sample_loss: int = 0
+    byte_loss: int = 0
 
 
 @dataclass(frozen=True)
@@ -157,6 +159,9 @@ class FinalizationClaim:
     sink_type: str
     base_path: str
     components: tuple[ComponentRef, ...] = field(default_factory=tuple)
+    finalization_required: bool = False
+    attempt_number: int = 0
+    pvfs_finalization_mode: str = "separate"
 
     @property
     def component_count(self) -> int:
@@ -179,29 +184,34 @@ def _as_ref(row: OutputFile) -> ComponentRef:
         row_offset=row.row_offset,
         acquisition_state=row.acquisition_state,
         termination_reason=row.termination_reason,
+        sample_loss=row.sample_loss or 0,
+        byte_loss=row.byte_loss or 0,
     )
 
 
-def latest_component(
-    output_id: str, *, dataflow_id: str, sink_id: str | None
-) -> OutputFile:
+def latest_component(output_id: str, *, dataflow_id: str, sink_id: str | None) -> OutputFile:
     """Find the newest PVFS allocation in the descriptor's original recording."""
     anchor = db.session.scalars(
         db.select(OutputFile).where(OutputFile.output_id == output_id)
     ).first()
     if anchor is None:
         raise ValueError(f"no output_files row for output_id={output_id!r}")
-    components = list(db.session.scalars(
-        db.select(OutputFile)
-        .where(OutputFile.logical_sink_id == anchor.logical_sink_id)
-        .order_by(OutputFile.segment_index)
-        .execution_options(populate_existing=True)
-    ))
+    components = list(
+        db.session.scalars(
+            db.select(OutputFile)
+            .where(OutputFile.logical_sink_id == anchor.logical_sink_id)
+            .order_by(OutputFile.segment_index)
+            .execution_options(populate_existing=True)
+        )
+    )
     for index, component in enumerate(components):
-        if (component.dataflow_id != dataflow_id or component.sink_id != sink_id
-                or component.device_id != anchor.device_id
-                or component.session_id != anchor.session_id
-                or component.sink_type != SinkType.PVFS):
+        if (
+            component.dataflow_id != dataflow_id
+            or component.sink_id != sink_id
+            or component.device_id != anchor.device_id
+            or component.session_id != anchor.session_id
+            or component.sink_type != SinkType.PVFS
+        ):
             raise ValueError("PVFS recovery identity does not match the persisted recording")
         predecessor = components[index - 1].output_id if index else None
         if component.segment_index != index or component.previous_output_id != predecessor:
@@ -218,15 +228,21 @@ def record_pvfs_progress(output_id: str, confirmed_samples: int) -> None:
     """Persist validated native receipts without reducing previously confirmed progress."""
     _validate_confirmed_samples(confirmed_samples)
     with transaction():
-        row = db.session.scalars(db.select(OutputFile).where(
-            OutputFile.output_id == output_id, OutputFile.sink_type == SinkType.PVFS
-        )).first()
+        row = db.session.scalars(
+            db.select(OutputFile).where(
+                OutputFile.output_id == output_id, OutputFile.sink_type == SinkType.PVFS
+            )
+        ).first()
         if row is None:
             raise ValueError(f"no PVFS output_files row for output_id={output_id!r}")
-        db.session.execute(db.update(OutputFile).where(
-            OutputFile.output_id == output_id,
-            OutputFile.row_offset < confirmed_samples,
-        ).values(row_offset=confirmed_samples))
+        db.session.execute(
+            db.update(OutputFile)
+            .where(
+                OutputFile.output_id == output_id,
+                OutputFile.row_offset < confirmed_samples,
+            )
+            .values(row_offset=confirmed_samples)
+        )
 
 
 def mark_pvfs_recording_gap(
@@ -239,15 +255,21 @@ def mark_pvfs_recording_gap(
     if not termination_reason or len(termination_reason) > 32:
         raise ValueError("termination_reason must contain 1 to 32 characters")
     with transaction():
-        row = db.session.scalars(db.select(OutputFile).where(
-            OutputFile.output_id == output_id, OutputFile.sink_type == SinkType.PVFS
-        )).first()
+        row = db.session.scalars(
+            db.select(OutputFile).where(
+                OutputFile.output_id == output_id, OutputFile.sink_type == SinkType.PVFS
+            )
+        ).first()
         if row is None:
             raise ValueError(f"no PVFS output_files row for output_id={output_id!r}")
-        db.session.execute(db.update(OutputFile).where(
-            OutputFile.output_id == output_id,
-            OutputFile.row_offset < confirmed_samples,
-        ).values(row_offset=confirmed_samples))
+        db.session.execute(
+            db.update(OutputFile)
+            .where(
+                OutputFile.output_id == output_id,
+                OutputFile.row_offset < confirmed_samples,
+            )
+            .values(row_offset=confirmed_samples)
+        )
         row.acquisition_state = ACQUISITION_INTERRUPTED
         row.termination_reason = termination_reason
 
@@ -280,8 +302,7 @@ class OutputFilesRepository:
         head = self.get_head(logical_sink_id)
         if head is None:
             raise KeyError(
-                f"no head component (segment_index=0) for logical output "
-                f"{logical_sink_id!r}"
+                f"no head component (segment_index=0) for logical output {logical_sink_id!r}"
             )
         return head
 
@@ -296,6 +317,14 @@ class OutputFilesRepository:
     def _finalizable_reason(components: list[OutputFile]) -> str | None:
         if not components:
             return "no components exist"
+        if components[0].finalization_required:
+            from app.services.session_completion import output_is_released
+
+            return (
+                None
+                if output_is_released(components[0].logical_sink_id)
+                else "release or frozen inventory is unconfirmed"
+            )
         if any(c.status != STATUS_CLOSED for c in components):
             return "not every writer is closed"
         last = max(components, key=lambda c: c.segment_index)
@@ -335,7 +364,7 @@ class OutputFilesRepository:
             ):
                 return head
 
-            if len(components) <= 1:
+            if len(components) <= 1 and not head.finalization_required:
                 head.artifact_state = ARTIFACT_NOT_REQUIRED
             else:
                 head.artifact_state = ARTIFACT_MERGE_PENDING
@@ -373,6 +402,7 @@ class OutputFilesRepository:
                         f"from state {head.artifact_state!r} without a fence"
                     )
                 head.artifact_state = ARTIFACT_MERGE_BLOCKED
+                head.finalization_phase = None
                 head.finalized_at = now
                 db.session.flush()
                 return head
@@ -389,7 +419,9 @@ class OutputFilesRepository:
                     OutputFile.finalization_id == finalization_id,
                     OutputFile.finalizer_fence_token == fence_token,
                 )
-                .values(artifact_state=ARTIFACT_MERGE_BLOCKED, finalized_at=now)
+                .values(
+                    artifact_state=ARTIFACT_MERGE_BLOCKED, finalization_phase=None, finalized_at=now
+                )
             )
             if result.rowcount != 1:
                 self._raise_stale(logical_sink_id, finalization_id, fence_token)
@@ -428,11 +460,27 @@ class OutputFilesRepository:
             if head is None:
                 return None
 
+            if head.finalization_required and self._finalizable_reason(
+                self.list_components(logical_sink_id)
+            ):
+                return None
+
             state = head.artifact_state
-            attempt_count = head.finalizer_fence_token or 0
+            baseline = (head.finalization_details or {}).get("manual_retry_after_token", 0)
+            baseline = (
+                baseline
+                if type(baseline) is int and 0 <= baseline <= (head.finalizer_fence_token or 0)
+                else 0
+            )
+            attempt_count = (head.finalizer_fence_token or 0) - baseline
             exhausted = max_attempts is not None and attempt_count >= max_attempts
             if state == ARTIFACT_MERGE_FAILED and exhausted:
                 head.artifact_state = ARTIFACT_MERGE_BLOCKED
+                head.finalization_phase = None
+                head.finalization_details = {
+                    **(head.finalization_details or {}),
+                    "error": {"message": "finalization retry budget exhausted", "retryable": False},
+                }
                 db.session.flush()
                 return None
             if state == ARTIFACT_MERGE_FAILED and not self._retry_is_ready(
@@ -448,6 +496,14 @@ class OutputFilesRepository:
             ):
                 if exhausted:
                     head.artifact_state = ARTIFACT_MERGE_BLOCKED
+                    head.finalization_phase = None
+                    head.finalization_details = {
+                        **(head.finalization_details or {}),
+                        "error": {
+                            "message": "finalization lease expired and retry budget exhausted",
+                            "retryable": False,
+                        },
+                    }
                     db.session.flush()
                     return None
                 claimable = True
@@ -462,6 +518,9 @@ class OutputFilesRepository:
                 OutputFile.id == head.id,
                 OutputFile.artifact_state == state,
             ]
+            if state == ARTIFACT_MERGING:
+                # A heartbeat after our stale check must prevent takeover.
+                guard.append(OutputFile.finalized_at == head.finalized_at)
             if old_token is None:
                 guard.append(OutputFile.finalizer_fence_token.is_(None))
             else:
@@ -475,6 +534,7 @@ class OutputFilesRepository:
                     finalizer_fence_token=new_token,
                     finalization_id=new_fid,
                     finalized_at=now,
+                    finalization_phase="recovering" if head.finalization_required else None,
                 )
             )
             if result.rowcount != 1:
@@ -492,7 +552,20 @@ class OutputFilesRepository:
             sink_type=head_ref.sink_type,
             base_path=head_ref.path,
             components=tuple(_as_ref(c) for c in components),
+            finalization_required=bool(head_ref.finalization_required),
+            attempt_number=new_token - baseline,
+            pvfs_finalization_mode=self._pvfs_mode(head_ref),
         )
+
+    @staticmethod
+    def _pvfs_mode(head):
+        from app.models.session import Session
+
+        session = db.session.get(Session, head.session_id) if head.session_id else None
+        for item in (session.recording_inventory or []) if session else []:
+            if item.get("logical_sink_id") == head.logical_sink_id:
+                return item.get("pvfs_finalization_mode", "separate")
+        return (session.pvfs_finalization_mode or "separate") if session else "separate"
 
     def claim_next(
         self,
@@ -502,6 +575,8 @@ class OutputFilesRepository:
         lease_ttl_seconds: float,
         max_attempts: int | None = None,
         retry_backoff_seconds: tuple[float, ...] = (),
+        catalog_only: bool = False,
+        excluded_paths: tuple[str, ...] = (),
     ) -> FinalizationClaim | None:
         """Claim the oldest claimable logical output, if any.
 
@@ -526,6 +601,19 @@ class OutputFilesRepository:
                 head, now=now, lease_ttl_seconds=lease_ttl_seconds
             ):
                 continue
+            components = self.list_components(head.logical_sink_id)
+            if catalog_only and not (
+                head.finalization_required
+                and head.sink_type == "pvfs"
+                and (self._pvfs_mode(head) == "separate" or len(components) == 1)
+            ):
+                continue
+            if any(
+                self._same_file(component.path, other)
+                for component in components
+                for other in excluded_paths
+            ):
+                continue
             claim = self.claim(
                 head.logical_sink_id,
                 worker_id=worker_id,
@@ -537,6 +625,15 @@ class OutputFilesRepository:
             if claim is not None:
                 return claim
         return None
+
+    @staticmethod
+    def _same_file(left: str, right: str) -> bool:
+        if os.path.normcase(os.path.realpath(left)) == os.path.normcase(os.path.realpath(right)):
+            return True
+        try:
+            return Path(left).samefile(right)
+        except OSError:
+            return False
 
     @staticmethod
     def _retry_is_ready(
@@ -556,9 +653,7 @@ class OutputFilesRepository:
         return now >= retry_at
 
     @staticmethod
-    def _lease_is_stale(
-        head: OutputFile, *, now: datetime, lease_ttl_seconds: float
-    ) -> bool:
+    def _lease_is_stale(head: OutputFile, *, now: datetime, lease_ttl_seconds: float) -> bool:
         last = head.finalized_at
         if last is None:
             return True
@@ -607,6 +702,9 @@ class OutputFilesRepository:
         final_output_id: str,
         publish: Callable[[], None],
         now: datetime | None = None,
+        canonical_path: str | None = None,
+        verification_sha256: str | None = None,
+        details: dict | None = None,
     ) -> OutputFile:
         """Run the filesystem publish while holding the active DB write fence.
 
@@ -630,6 +728,11 @@ class OutputFilesRepository:
             if fenced.rowcount != 1:
                 self._raise_stale(logical_sink_id, finalization_id, fence_token)
 
+            head = self._require_head(logical_sink_id)
+            if head.finalization_required:
+                reason = self._finalizable_reason(self.list_components(logical_sink_id))
+                if reason is not None:
+                    raise NotFinalizable(logical_sink_id, reason)
             publish()
 
             db.session.execute(
@@ -644,6 +747,14 @@ class OutputFilesRepository:
                     artifact_state=ARTIFACT_MERGED,
                     final_output_id=final_output_id,
                     finalized_at=now,
+                    canonical_path=canonical_path,
+                    verification_sha256=verification_sha256,
+                    finalization_details={
+                        key: value
+                        for key, value in (details or {}).items()
+                        if key != "verification_sha256"
+                    },
+                    finalization_phase=None,
                 )
             )
             db.session.execute(
@@ -653,6 +764,43 @@ class OutputFilesRepository:
             )
             db.session.flush()
             return self._require_head(logical_sink_id)
+
+    def record_progress(
+        self,
+        logical_sink_id: str,
+        *,
+        finalization_id: str,
+        fence_token: int,
+        phase: str | None,
+        details: dict,
+    ) -> None:
+        """Persist attempt evidence only while its claim owns the output."""
+        details = {key: value for key, value in details.items() if key != "verification_sha256"}
+        if phase not in {None, "queued", "recovering", "merging", "verifying", "retry_wait"}:
+            raise ValueError("Only active file-work stages may be persisted")
+        with transaction():
+            previous = self._require_head(logical_sink_id).finalization_details or {}
+            for key in ("components", "warnings"):
+                if key not in details and key in previous:
+                    details = {key: previous[key], **details}
+            if "manual_retry_after_token" in previous:
+                details = {
+                    "manual_retry_after_token": previous["manual_retry_after_token"],
+                    **details,
+                }
+            result = db.session.execute(
+                db.update(OutputFile)
+                .where(
+                    OutputFile.logical_sink_id == logical_sink_id,
+                    OutputFile.segment_index == 0,
+                    OutputFile.artifact_state == ARTIFACT_MERGING,
+                    OutputFile.finalization_id == finalization_id,
+                    OutputFile.finalizer_fence_token == fence_token,
+                )
+                .values(finalization_phase=phase, finalization_details=details)
+            )
+            if result.rowcount != 1:
+                self._raise_stale(logical_sink_id, finalization_id, fence_token)
 
     def mark_merged(
         self,
@@ -746,16 +894,18 @@ class OutputFilesRepository:
                     OutputFile.finalization_id == finalization_id,
                     OutputFile.finalizer_fence_token == fence_token,
                 )
-                .values(artifact_state=ARTIFACT_MERGE_FAILED, finalized_at=now)
+                .values(
+                    artifact_state=ARTIFACT_MERGE_FAILED,
+                    finalized_at=now,
+                    finalization_phase="retry_wait" if head.finalization_required else None,
+                )
             )
             if result.rowcount != 1:
                 self._raise_stale(logical_sink_id, finalization_id, fence_token)
             db.session.flush()
             return self._require_head(logical_sink_id)
 
-    def _raise_stale(
-        self, logical_sink_id: str, finalization_id: str, fence_token: int
-    ) -> None:
+    def _raise_stale(self, logical_sink_id: str, finalization_id: str, fence_token: int) -> None:
         head = self.get_head(logical_sink_id)
         raise StaleFinalizerClaim(
             logical_sink_id,

@@ -172,7 +172,7 @@ def teardown_reconciliation_due(session: Session, ownership: RuntimeOwnership) -
             or ownership.state == RuntimeOwnershipState.STOPPING
             or intent.get("stop_intent") or intent.get("pending_stop_request")):
         return True
-    if session.runtime_port is not None:
+    if ownership.port is not None:
         return False
     if (session.status == SessionStatus.STARTING
             or ownership.state == RuntimeOwnershipState.STARTING):

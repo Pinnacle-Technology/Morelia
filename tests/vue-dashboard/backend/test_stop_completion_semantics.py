@@ -25,13 +25,13 @@ from app.services import incidents, output_finalization, sessions
 
 def seed_run():
     session = Session(name="stop outcome acceptance", status=SessionStatus.ACTIVE,
-                      dataflow_id="oracle-flow", watchdog_id="oracle-watchdog",
+                      dataflow_id="oracle-flow",
                       device_flows=[])
     db.session.add(session)
     db.session.flush()
     owner = RuntimeOwnership(runtime_id="oracle-runtime", session_id=session.id,
                              dataflow_id=session.dataflow_id, manifest_hash="oracle-manifest",
-                             watchdog_id=session.watchdog_id, state=RuntimeOwnershipState.RUNNING)
+                             watchdog_id="oracle-watchdog", state=RuntimeOwnershipState.RUNNING)
     output = OutputFile(output_id="oracle-output", logical_sink_id="oracle-sink",
                         session_id=session.id, dataflow_id=session.dataflow_id,
                         sink_type="csv", path="never-read-oracle.csv",
@@ -82,7 +82,8 @@ def test_proven_stop_completes_and_exposes_only_integrity_warning(app, client, i
         if not integrity:
             output_finalization.reconcile_completed_session_acquisitions()
             assert output.acquisition_state == "interrupted"
-            assert output.artifact_state == "merge_blocked"
+            assert output.artifact_state == "merge_pending"
+            assert output.finalization_required is True
         assert db.session.scalar(db.select(Incident).where(Incident.status == "open")) is None
         op_id = op.operation_id
     response = client.get(f"/api/v1/operations/{op_id}")
@@ -118,7 +119,8 @@ def test_administrative_stop_completes_with_warning_and_preserves_raw_failure(ap
         assert owner.watchdog_exit_details == raw
         assert operation().details["output_integrity_confirmed"] is False
         assert output.acquisition_state == "interrupted"
-        assert output.artifact_state == "merge_blocked"
+        assert output.artifact_state == "merge_pending"
+        assert output.finalization_required is True
         assert db.session.scalar(db.select(Incident).where(Incident.status == "open")) is None
 
 
@@ -163,7 +165,8 @@ def test_later_clean_receipt_completes_stop_without_erasing_earlier_integrity_fa
         history = operation().details["shutdown_receipt_history"]
         assert any(row["errors"] == first_errors for row in history.values())
         assert output.acquisition_state == "interrupted"
-        assert output.artifact_state == "merge_blocked"
+        assert output.artifact_state == "merge_pending"
+        assert output.finalization_required is True
 
 
 @pytest.mark.parametrize("status,teardown,same_flow,repair", [

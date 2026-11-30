@@ -43,7 +43,7 @@ from app.repositories.incidents import IncidentRepository
 from app.repositories.recovery_gaps import RecoveryGapRepository
 from app.repositories.runtime_ownership import RuntimeOwnershipRepository
 from app.repositories.sessions import SessionRepository
-from app.services import escalation, operations, recovery_contract
+from app.services import escalation, operations, recovery_contract, session_completion
 from app.services.incidents import requires_action_for_reason
 
 # A session counts as "running" in the fleet tally when its lifecycle is ACTIVE
@@ -405,7 +405,18 @@ def _sink_outputs(session_id: int) -> dict[tuple[object, object], dict[str, obje
             f"{head_path.stem}.merged{head_path.suffix}"
         )
         canonical_path = None
-        if head.artifact_state == "merged" and head.final_output_id:
+        finalized_files = []
+        validation_scope = (head.finalization_details or {}).get("validation_scope")
+        if head.finalization_required:
+            if (
+                head.artifact_state == "merged"
+                and head.verification_sha256
+                and session_completion.output_is_released(head.logical_sink_id)
+                and session_completion.artifact_is_current(head)
+            ):
+                canonical_path = head.canonical_path
+                finalized_files = (head.finalization_details or {}).get("files", [])
+        elif head.artifact_state == "merged" and head.final_output_id:
             canonical_path = str(merged_path)
         elif len(components) == 1 and head.artifact_state == "not_required":
             canonical_path = head.path
@@ -416,10 +427,20 @@ def _sink_outputs(session_id: int) -> dict[tuple[object, object], dict[str, obje
             "delivery_state": newest.delivery_state,
             "base_path": head.path,
             "canonical_path": canonical_path,
+            "files": finalized_files,
+            "validation_scope": validation_scope,
+            "pvfs_finalization_mode": (head.finalization_details or {}).get("pvfs_finalization_mode"),
             "final_output_id": head.final_output_id,
             "finalized_at": head.finalized_at,
             "finalization_attempts": head.finalizer_fence_token or 0,
-            "verified": bool(canonical_path and head.final_output_id),
+            "verified": bool((canonical_path or finalized_files) and head.final_output_id),
+            "finalization_phase": (
+                "ready" if (canonical_path or finalized_files) and head.finalization_required
+                else "attention" if head.finalization_required
+                and head.artifact_state in {"merged", "merge_blocked"}
+                else head.finalization_phase
+            ),
+            "finalization_details": head.finalization_details,
             "component_count": len(components),
             "recovery_count": max(len(components) - 1, 0),
             "captured_samples": sum(row.row_offset or 0 for row in components),
@@ -583,6 +604,7 @@ def fleet_overview(
                 "status": session.status,
                 "phase": _phase_value(latest),
                 "health": _health_value(session, live_health),
+                "completion": session_completion.describe(session.id),
                 "attention_reason": (
                     actionable_incident.reason if actionable_incident is not None else None
                 ),
@@ -644,6 +666,7 @@ def detail(
         sinks = []
     return {
         "session": session,
+        "completion": session_completion.describe(session_id),
         "health": _health_value(session, live_health),
         "phase": _phase_value(phase_report),
         "latest_report": _latest_report(

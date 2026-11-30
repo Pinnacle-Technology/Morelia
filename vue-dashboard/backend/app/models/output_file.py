@@ -76,6 +76,11 @@ class OutputFile(db.Model):
     finalization_id       = db.Column(db.String(64), nullable=True)
     finalizer_fence_token = db.Column(db.BigInteger, nullable=True)
     finalized_at = db.Column(db.DateTime(timezone=True), nullable=True)
+    finalization_required = db.Column(db.Boolean, nullable=False, default=False)
+    finalization_phase = db.Column(db.String(24), nullable=True)
+    finalization_details = db.Column(db.JSON, nullable=True)
+    canonical_path = db.Column(db.String(1024), nullable=True)
+    verification_sha256 = db.Column(db.String(64), nullable=True)
     created_at  = db.Column(db.DateTime(timezone=True), default=lambda: datetime.now(UTC))
 
     __table_args__ = (

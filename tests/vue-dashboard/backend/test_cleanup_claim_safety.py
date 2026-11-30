@@ -48,7 +48,7 @@ def _runtime(*, state=RuntimeOwnershipState.RUNNING, **changes):
 
 @pytest.mark.parametrize("changes", [
     {"status": status} for status in (SessionStatus.STARTING, SessionStatus.ACTIVE, SessionStatus.STOPPING)
-] + [{"command_in_flight": True}, {"command_id": "launch"}, {"dataflow_id": "flow"}, {"runtime_port": 9000}, {"runtime_token": "token"}])
+] + [{"command_in_flight": True}, {"dataflow_id": "flow"}])
 def test_expired_launch_intent_retains_claim(claims_app, changes):
     with claims_app.app_context():
         row = _expired_claim(**changes)

@@ -371,8 +371,6 @@ class TestReconcile:
                 token="restart-token",
             )
             ownerships.mark_running("rt-restart-dead", pid=1234, port=65530)
-            session.runtime_port = 65530
-            session.runtime_token = "restart-token"
             db.session.commit()
 
             fresh_sup = HostSupervisor()
@@ -414,8 +412,6 @@ class TestReconcile:
                 token="restart-token",
             )
             ownerships.mark_running("rt-restart-live", pid=1234, port=62000)
-            session.runtime_port = 62000
-            session.runtime_token = "restart-token"
             db.session.commit()
 
             fresh_sup = HostSupervisor()
@@ -973,8 +969,9 @@ class TestWatchdogAdoptionAcrossRuntimeHostRestart:
                 from app.database import transaction
 
                 with transaction():
-                    session.runtime_port = dead_port
-                    session.runtime_token = "stale-token"
+                    owner = auto_supervisor._ownerships.get("rt-orphaned")
+                    owner.port = dead_port
+                    owner.token = "stale-token"
 
                 fresh_sup = HostSupervisor()
                 fresh_sup.reconcile([db.session.get(Session, session_id)])

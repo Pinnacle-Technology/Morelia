@@ -148,6 +148,7 @@ class SessionRunTemplateInputSchema(Schema):
     name = fields.String(load_default=None, validate=validate.Length(min=1, max=120))
     experiment_id = fields.String(load_default=None)
     notes = fields.String(load_default=None, allow_none=True)
+    pvfs_finalization_mode = fields.String(load_default="separate", validate=validate.OneOf(["separate", "merge"]))
 
 
 class SessionRunExecutionSchema(Schema):
@@ -212,6 +213,23 @@ class SessionNameSuggestionSchema(Schema):
     name = fields.String(dump_only=True)
 
 
+class SessionCompletionSchema(Schema):
+    id = fields.String()
+    phase = fields.String()
+    release_confirmed = fields.Boolean()
+    inventory_frozen = fields.Boolean()
+    outputs_total = fields.Integer()
+    outputs_ready = fields.Integer()
+    components_total = fields.Integer()
+    components_verified = fields.Integer()
+    components_finalized = fields.Integer()
+    warnings = fields.List(fields.Dict())
+    blockers = fields.List(fields.Dict())
+    outputs = fields.List(fields.Dict())
+    retryable = fields.Boolean()
+    start_blocked = fields.Boolean()
+
+
 class SessionSchema(Schema):
     """How a stored session is represented on the wire (response shape)."""
 
@@ -221,6 +239,7 @@ class SessionSchema(Schema):
     policy = fields.Enum(PolicyMode, by_value=True)
     experiment_id = fields.String(allow_none=True)
     notes = fields.String(allow_none=True)
+    pvfs_finalization_mode = fields.String()
     duration_seconds = fields.Integer(dump_only=True, allow_none=True)
     recording_bounds = fields.List(fields.Dict(), dump_only=True)
     started_at = fields.Function(lambda row: (
@@ -229,9 +248,9 @@ class SessionSchema(Schema):
     ended_at = fields.Function(lambda row: (
         row.ended_at.replace(tzinfo=UTC).isoformat() if row.ended_at and row.ended_at.tzinfo is None
         else row.ended_at.isoformat() if row.ended_at else None))
-    schedule = fields.Nested(ScheduleSchema, allow_none=True)
+    schedule = fields.Method("get_schedule")
     device_flows = fields.List(fields.Raw())
-    command_id = fields.String(allow_none=True)
+    command_id = fields.Method("get_command_id")
     # Copied provenance, not a foreign key: a session stays readable — and its
     # run reconstructable — after the template is edited, archived, or the
     # registry is rebuilt from scratch.
@@ -240,10 +259,61 @@ class SessionSchema(Schema):
     source_template_ref = fields.String(dump_only=True, allow_none=True)
     source_template_hash = fields.String(dump_only=True, allow_none=True)
     source_template_snapshot = fields.Raw(dump_only=True, allow_none=True)
-    scheduled_for = fields.DateTime(dump_only=True, allow_none=True)
-    cancellation_details = fields.Raw(dump_only=True, allow_none=True)
-    cancelled_at = fields.DateTime(dump_only=True, allow_none=True)
+    scheduled_for = fields.Method("get_scheduled_for", dump_only=True)
+    cancellation_details = fields.Method("get_cancellation_details", dump_only=True)
+    cancelled_at = fields.Method("get_cancelled_at", dump_only=True)
     created_at = fields.DateTime(dump_only=True)
+    completion = fields.Method("get_completion", dump_only=True)
+
+    @staticmethod
+    def _utc(value):
+        return value.replace(tzinfo=UTC) if value is not None and value.tzinfo is None else value
+
+    def get_scheduled_for(self, row):
+        timestamp = self._utc(row.scheduled_for)
+        return timestamp.isoformat() if timestamp is not None else None
+
+    def get_cancelled_at(self, row):
+        timestamp = self._utc(row.cancelled_at)
+        return timestamp.isoformat() if timestamp is not None else None
+
+    def get_command_id(self, row):
+        from app.database import db
+        from app.models.operation import Operation
+
+        return db.session.scalar(
+            db.select(Operation.command_id)
+            .where(Operation.session_id == row.id)
+            .order_by(Operation.id.desc())
+            .limit(1)
+        )
+
+    def get_schedule(self, row):
+        if row.schedule is None:
+            return None
+        cancellation = None
+        if row.cancellation_details is not None:
+            cancellation = {**row.cancellation_details, "cancelled_at": self._utc(row.cancelled_at)}
+        return ScheduleSchema().dump({
+            **row.schedule,
+            "start_at": self._utc(row.scheduled_for),
+            "cancellation": cancellation,
+        })
+
+    def get_cancellation_details(self, row):
+        if row.cancellation_details is None:
+            return None
+        details = dict(row.cancellation_details)
+        if row.cancelled_at is not None:
+            timestamp = row.cancelled_at
+            if timestamp.tzinfo is None:
+                timestamp = timestamp.replace(tzinfo=UTC)
+            details["cancelled_at"] = timestamp.isoformat()
+        return details
+
+    def get_completion(self, row):
+        completion = row.recording_completion()
+        return SessionCompletionSchema().dump(completion) if completion else None
 
 
 class SessionNoteSchema(Schema):
@@ -298,6 +368,7 @@ class FleetSessionRowSchema(Schema):
     health = fields.String(allow_none=True)
     attention_reason = fields.String(allow_none=True)
     attention_since = fields.DateTime(allow_none=True)
+    completion = fields.Nested(SessionCompletionSchema, allow_none=True)
 
 
 class FleetOverviewSchema(Schema):
@@ -1019,10 +1090,15 @@ class SinkOutputStateSchema(Schema):
     delivery_state = fields.String(allow_none=True)
     base_path = fields.String(allow_none=True)
     canonical_path = fields.String(allow_none=True)
+    files = fields.List(fields.Dict())
+    validation_scope = fields.String(allow_none=True)
+    pvfs_finalization_mode = fields.String(allow_none=True)
     final_output_id = fields.String(allow_none=True)
     finalized_at = fields.DateTime(allow_none=True)
     finalization_attempts = fields.Integer()
     verified = fields.Boolean()
+    finalization_phase = fields.String(allow_none=True)
+    finalization_details = fields.Dict(allow_none=True)
     component_count = fields.Integer()
     recovery_count = fields.Integer()
     captured_samples = fields.Integer()
@@ -1058,6 +1134,7 @@ class SessionStatusSnapshotSchema(Schema):
     """Richer-than-``GET /sessions/<id>`` aggregate detail snapshot (6g)."""
 
     session = fields.Nested(SessionSchema)
+    completion = fields.Nested(SessionCompletionSchema, allow_none=True)
     health = fields.String(allow_none=True)
     phase = fields.String(allow_none=True)
     latest_report = fields.Nested(LatestStreamEventSchema, allow_none=True)

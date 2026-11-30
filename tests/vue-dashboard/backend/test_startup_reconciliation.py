@@ -59,7 +59,6 @@ def _session(
         ],
         command_in_flight=True,
         dataflow_id=dataflow_id,
-        watchdog_id="watchdog-rec",
     )
     db.session.add(session)
     db.session.commit()
@@ -166,7 +165,6 @@ def test_restart_retains_accepted_stop_while_host_is_running(cut):
     app = _app()
     with app.app_context():
         session = _session(status=SessionStatus.ACTIVE)
-        session.runtime_port = 8206
         ownerships = RuntimeOwnershipRepository()
         ownerships.create_starting(
             runtime_id="rt-a", session_id=session.id, dataflow_id="df-rec",
@@ -208,7 +206,6 @@ def test_adopt_only_restart_routes_previously_uncertain_user_stop_to_teardown(tm
     app = _app(database_url)
     with app.app_context():
         session = _session(status=SessionStatus.ACTIVE)
-        session.runtime_port = 8206
         ownerships = RuntimeOwnershipRepository()
         ownerships.create_starting(
             runtime_id="rt-a", session_id=session.id, dataflow_id="df-rec",
@@ -455,9 +452,11 @@ def test_app_startup_reconciles_host_supervisor_dataflows(tmp_path):
     seed_app = _app(database_url)
     with seed_app.app_context():
         session = _session(dataflow_id="df-wire-1", status=SessionStatus.ACTIVE)
-        session.runtime_port = 8206
-        session.runtime_token = "token-wire"
-        db.session.commit()
+        repo = RuntimeOwnershipRepository()
+        repo.create_starting(runtime_id="rt-wire", session_id=session.id,
+                             dataflow_id=session.dataflow_id, manifest_hash="hash-wire",
+                             token="token-wire")
+        repo.mark_running("rt-wire", pid=1234, port=8206)
 
     calls = []
 
@@ -483,9 +482,11 @@ def test_restart_startup_uses_adopt_only_supervisor_reconciliation(tmp_path):
     seed_app = _app(database_url)
     with seed_app.app_context():
         session = _session(dataflow_id="df-restart-1", status=SessionStatus.ACTIVE)
-        session.runtime_port = 8206
-        session.runtime_token = "token-wire"
-        db.session.commit()
+        repo = RuntimeOwnershipRepository()
+        repo.create_starting(runtime_id="rt-wire", session_id=session.id,
+                             dataflow_id=session.dataflow_id, manifest_hash="hash-wire",
+                             token="token-wire")
+        repo.mark_running("rt-wire", pid=1234, port=8206)
 
     calls = []
 
@@ -563,12 +564,15 @@ def _claimed_config_session(*, status: SessionStatus, runtime_port: int | None):
         ],
         command_in_flight=False,
         dataflow_id="df-orphan",
-        watchdog_id="wd-orphan",
-        runtime_port=runtime_port,
-        runtime_token="tok" if runtime_port is not None else None,
     )
     db.session.add(session)
     db.session.commit()
+    if runtime_port is not None:
+        repo = RuntimeOwnershipRepository()
+        repo.create_starting(runtime_id="rt-orphan", session_id=session.id,
+                             dataflow_id=session.dataflow_id, manifest_hash="hash-orphan",
+                             token="tok")
+        repo.mark_running("rt-orphan", pid=1234, port=runtime_port)
     device_configs.claim(config.id, session.id)
     return session, config.id
 

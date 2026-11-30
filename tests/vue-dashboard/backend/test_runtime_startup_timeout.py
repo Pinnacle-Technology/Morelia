@@ -111,7 +111,7 @@ def test_unready_child_times_out_without_releasing_unproven_ownership(
     assert owner.state is RuntimeOwnershipState.UNCERTAIN
     assert owner.details["reason"] == "startup_teardown_unproven"
     assert owner.details["host_process_identity"] is not None or sys.platform != "win32"
-    assert session.runtime_port is None
+    assert owner.port is None
 
 
 def test_port_then_eof_is_not_readiness(app, launch):
@@ -123,7 +123,7 @@ def test_port_then_eof_is_not_readiness(app, launch):
         supervisor.spawn(session, manifest=manifest)
 
     assert not supervisor._children
-    assert session.runtime_port is None
+    assert db.session.scalar(db.select(RuntimeOwnership)).port is None
 
 
 def test_explicit_startup_error_is_preserved(app, launch):
@@ -172,7 +172,7 @@ def test_ready_host_is_registered_before_deadline(app, launch):
         "server.serve_forever()\n"
     )
     port = supervisor.spawn(session, manifest=manifest)
-    assert session.runtime_port == port
+    assert db.session.scalar(db.select(RuntimeOwnership)).port == port
     assert supervisor._children[manifest.dataflow_id].port == port
     assert (
         db.session.scalar(db.select(RuntimeOwnership)).state

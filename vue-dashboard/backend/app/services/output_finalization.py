@@ -48,8 +48,11 @@ window has elapsed since the durable publish (``finalized_at``).
 
 from __future__ import annotations
 
+import math
 import os
-from concurrent.futures import ThreadPoolExecutor, TimeoutError as FutureTimeout
+import queue
+import threading
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime, timedelta
@@ -102,6 +105,19 @@ class MergeRequest:
     base_path: str
     temp_dir: str
     components: tuple[ComponentRef, ...]
+    finalization_required: bool = False
+    pvfs_finalization_mode: str = "separate"
+
+
+@dataclass(frozen=True)
+class FinalizedFile:
+    """One staged file and the recording components represented by it."""
+
+    output_ids: tuple[str, ...]
+    temp_path: str
+    published_path: str
+    sha256: str
+    artifact_version: tuple[int, ...]
 
 
 @dataclass(frozen=True)
@@ -121,6 +137,7 @@ class MergeResult:
     reason: str | None = None
     retryable: bool = True
     details: dict = field(default_factory=dict)
+    files: tuple[FinalizedFile, ...] = ()
 
 
 Merger = Callable[[MergeRequest], MergeResult]
@@ -156,6 +173,7 @@ class FinalizationCoordinator:
         max_merge_attempts: int = 5,
         retry_backoff_seconds: tuple[float, ...] = (5.0, 15.0, 60.0, 300.0),
         now_fn: Callable[[], datetime] = _now,
+        attempt_timeout_seconds: float = 300.0,
     ) -> None:
         self._repo = repository or OutputFilesRepository()
         self._temp_dir = temp_dir
@@ -171,6 +189,9 @@ class FinalizationCoordinator:
         if any(value < 0 for value in self._retry_backoff_seconds):
             raise ValueError("retry_backoff_seconds cannot contain negative values")
         self._now_fn = now_fn
+        self._attempt_timeout_seconds = float(attempt_timeout_seconds)
+        if not math.isfinite(self._attempt_timeout_seconds) or self._attempt_timeout_seconds <= 0:
+            raise ValueError("attempt_timeout_seconds must be positive")
 
     @property
     def repository(self) -> OutputFilesRepository:
@@ -203,6 +224,18 @@ class FinalizationCoordinator:
         otherwise the oldest claimable output is picked. Returns ``None`` when
         nothing was claimable.
         """
+        claim = self.claim_next(worker_id=worker_id, logical_sink_id=logical_sink_id)
+        return None if claim is None else self._run_attempt(merger, claim)
+
+    def claim_next(
+        self,
+        *,
+        worker_id: str,
+        logical_sink_id: str | None = None,
+        catalog_only: bool = False,
+        excluded_paths: tuple[str, ...] = (),
+    ) -> FinalizationClaim | None:
+        """Reserve eligible work before starting its isolated file process."""
         now = self._now_fn()
         if logical_sink_id is not None:
             claim = self._repo.claim(
@@ -220,20 +253,17 @@ class FinalizationCoordinator:
                 lease_ttl_seconds=self._lease_ttl_seconds,
                 max_attempts=self._max_merge_attempts,
                 retry_backoff_seconds=self._retry_backoff_seconds,
+                catalog_only=catalog_only,
+                excluded_paths=excluded_paths,
             )
-        if claim is None:
-            return None
+        return claim
 
-        return self._run_attempt(merger, claim)
-
-    def _run_attempt(
-        self, merger: Merger, claim: FinalizationClaim
-    ) -> FinalizationOutcome:
+    def _request_for(self, claim: FinalizationClaim) -> MergeRequest:
         # A claimed attempt is the sole live owner for this logical output.
         # Remove superseded managed staging files before creating the next one;
         # recovery components never match this deliberately narrow pattern.
         self._discard_managed_partials(claim.base_path)
-        request = MergeRequest(
+        return MergeRequest(
             logical_sink_id=claim.logical_sink_id,
             finalization_id=claim.finalization_id,
             fence_token=claim.fence_token,
@@ -241,8 +271,37 @@ class FinalizationCoordinator:
             base_path=claim.base_path,
             temp_dir=self._temp_dir,
             components=claim.components,
+            finalization_required=claim.finalization_required,
+            pvfs_finalization_mode=claim.pvfs_finalization_mode,
         )
 
+    def _attempt_options(self, claim):
+        return {
+            "timeout": self._attempt_timeout_seconds,
+            "heartbeat_interval": self._heartbeat_interval_seconds,
+            "heartbeat": lambda: self._repo.heartbeat(
+                claim.logical_sink_id,
+                finalization_id=claim.finalization_id,
+                fence_token=claim.fence_token,
+                now=self._now_fn(),
+            ),
+            "progress": lambda phase, details: self._repo.record_progress(
+                claim.logical_sink_id,
+                finalization_id=claim.finalization_id,
+                fence_token=claim.fence_token,
+                phase=phase,
+                details=details,
+            ),
+        }
+
+    def start_attempt(self, merger, claim):
+        """Launch file work while keeping all database callbacks in the coordinator."""
+        from app.finalizer_process.attempt import start_attempt
+
+        return start_attempt(merger, self._request_for(claim), **self._attempt_options(claim))
+
+    def _run_attempt(self, merger: Merger, claim: FinalizationClaim) -> FinalizationOutcome:
+        request = self._request_for(claim)
         try:
             result = self._merge_with_heartbeats(merger, request, claim)
         except Exception as exc:  # noqa: BLE001 - a crashing merger must not publish
@@ -253,27 +312,74 @@ class FinalizationCoordinator:
                 retryable=True,
             )
 
+        return self.finish_attempt(claim, result)
+
+    def finish_attempt(self, claim: FinalizationClaim, result: MergeResult) -> FinalizationOutcome:
+        """Verify and publish only the current claim after its child has released files."""
         # Verify before publish: never commit a merged state the merger cannot
         # back with a real, published file and a fresh artifact id.
         verification = self._verify(result)
+        if verification is None and claim.finalization_required:
+            digest = result.details.get("verification_sha256", "")
+            if len(digest) != 64 or any(c not in "0123456789abcdef" for c in digest):
+                verification = "artifact verification digest is missing"
+            evidence = result.details.get("components", [])
+            if {c.get("output_id") for c in evidence} != {c.output_id for c in claim.components}:
+                verification = "verified component inventory differs from the claimed inventory"
+            if any(not c.get("verified_sha256") for c in evidence):
+                verification = "component verification digest is missing"
+            if not result.files and any(not c.get("receipt_path") for c in evidence):
+                verification = "component verification receipt is missing"
         if verification is not None:
             return self._fail(
                 claim,
                 reason=verification,
                 temp_path=result.temp_path,
                 retryable=result.retryable,
+                details=result.details,
             )
 
         try:
             assert result.temp_path is not None
             assert result.published_path is not None
+
+            def publish():
+                if result.files:
+                    from app.finalizer_process.attempt import artifact_version
+
+                    for item in result.files:
+                        if tuple(artifact_version(item.temp_path)) != item.artifact_version:
+                            raise NotFinalizable(
+                                claim.logical_sink_id, "staged file changed after catalog checks"
+                            )
+                    for item in result.files:
+                        os.replace(item.temp_path, item.published_path)
+                    return
+                if claim.finalization_required:
+                    from app.finalizer_process.attempt import artifact_version
+
+                    if artifact_version(result.temp_path) != result.details.get("artifact_version"):
+                        raise NotFinalizable(
+                            claim.logical_sink_id, "staged artifact changed after verification"
+                        )
+                os.replace(result.temp_path, result.published_path)
+
             self._repo.publish_under_fence(
                 claim.logical_sink_id,
                 finalization_id=claim.finalization_id,
                 fence_token=claim.fence_token,
                 final_output_id=result.final_output_id,
-                publish=lambda: os.replace(result.temp_path, result.published_path),
+                publish=publish,
                 now=self._now_fn(),
+                canonical_path=(
+                    result.files[0].published_path
+                    if len(result.files) == 1
+                    else None
+                    if result.files
+                    else result.published_path
+                ),
+                verification_sha256=result.details.get("verification_sha256"),
+                details=result.details,
             )
         except StaleFinalizerClaim:
             # A stale-lease takeover fenced us out between merge and commit.
@@ -291,33 +397,56 @@ class FinalizationCoordinator:
                 claim,
                 reason=f"atomic publish failed: {exc!r}",
                 temp_path=result.temp_path,
-                retryable=True,
+                retryable=not isinstance(exc, NotFinalizable),
+                details=result.details,
             )
 
         return FinalizationOutcome(
             logical_sink_id=claim.logical_sink_id,
             action="merged",
             final_output_id=result.final_output_id,
-            published_path=result.published_path,
+            published_path=None if len(result.files) > 1 else result.published_path,
             temp_path=result.temp_path,
         )
 
     def _merge_with_heartbeats(
         self, merger: Merger, request: MergeRequest, claim: FinalizationClaim
     ) -> MergeResult:
-        """Run format I/O off-thread while this thread refreshes the DB lease."""
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="output-merger") as executor:
-            future = executor.submit(merger, request)
-            while True:
-                try:
-                    return future.result(timeout=self._heartbeat_interval_seconds)
-                except FutureTimeout:
-                    self._repo.heartbeat(
-                        claim.logical_sink_id,
-                        finalization_id=claim.finalization_id,
-                        fence_token=claim.fence_token,
-                        now=self._now_fn(),
-                    )
+        """Keep database ownership in the parent while bounded workers do file I/O."""
+        if request.finalization_required or getattr(merger, "contained", False):
+            from app.finalizer_process.attempt import run_attempt
+
+            return run_attempt(merger, request, **self._attempt_options(claim))
+
+        completion = queue.Queue(maxsize=1)
+
+        def invoke():
+            try:
+                completion.put((merger(request), None))
+            except Exception as exc:
+                completion.put((None, exc))
+
+        threading.Thread(target=invoke, name="injected-output-merger", daemon=True).start()
+        deadline = time.monotonic() + self._attempt_timeout_seconds
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise TimeoutError("finalization attempt exceeded its deadline")
+            try:
+                result, error = completion.get(
+                    timeout=min(remaining, self._heartbeat_interval_seconds)
+                )
+            except queue.Empty:
+                self._repo.heartbeat(
+                    claim.logical_sink_id,
+                    finalization_id=claim.finalization_id,
+                    fence_token=claim.fence_token,
+                    now=self._now_fn(),
+                )
+                continue
+            if error is not None:
+                raise error
+            return result
 
     def _verify(self, result: MergeResult) -> str | None:
         """Return a failure reason if the result cannot back a publish, else None."""
@@ -325,6 +454,11 @@ class FinalizationCoordinator:
             return result.reason or "merger reported failure"
         if not result.final_output_id:
             return "merger reported ok without a final_output_id"
+        if result.files:
+            for item in result.files:
+                if not Path(item.temp_path).is_file():
+                    return f"staged catalog output is missing: {item.temp_path}"
+            return None
         if not result.temp_path:
             return "merger reported ok without a temp_path"
         if not Path(result.temp_path).exists():
@@ -340,9 +474,20 @@ class FinalizationCoordinator:
         reason: str,
         temp_path: str | None,
         retryable: bool,
+        details: dict | None = None,
     ) -> FinalizationOutcome:
         try:
-            blocked = not retryable or claim.fence_token >= self._max_merge_attempts
+            blocked = (
+                not retryable
+                or (claim.attempt_number or claim.fence_token) >= self._max_merge_attempts
+            )
+            self._repo.record_progress(
+                claim.logical_sink_id,
+                finalization_id=claim.finalization_id,
+                fence_token=claim.fence_token,
+                phase=None if blocked else "retry_wait",
+                details={**(details or {}), "error": {"message": reason, "retryable": not blocked}},
+            )
             if blocked:
                 self._repo.mark_merge_blocked(
                     claim.logical_sink_id,
@@ -428,6 +573,28 @@ class FinalizationCoordinator:
     ) -> None:
         """Discard this attempt's managed temp without trusting an arbitrary path."""
         base = Path(claim.base_path)
+        if claim.finalization_required:
+            directory = base.parent / f".final-{claim.finalization_id}"
+            allowed = (
+                directory / f"recording.partial{base.suffix}",
+                directory / f"recording.merged.{claim.finalization_id}.partial{base.suffix}",
+                *(directory / f"segment-{c.segment_index}.partial.pvfs" for c in claim.components),
+            )
+            for candidate in allowed:
+                if (
+                    reported_temp_path is None
+                    or Path(reported_temp_path) == candidate
+                    or candidate.name.startswith("segment-")
+                ):
+                    try:
+                        candidate.unlink(missing_ok=True)
+                    except OSError as exc:
+                        _log.warning(
+                            "output_partial_cleanup_failed",
+                            partial_path=str(candidate),
+                            reason=repr(exc),
+                        )
+            return
         expected = base.with_name(
             f"{base.stem}.merged.{claim.finalization_id}.partial{base.suffix}"
         )
@@ -483,6 +650,7 @@ def coordinator_from_config(
         heartbeat_interval_seconds=config.FINALIZER_HEARTBEAT_INTERVAL_SECONDS,
         max_merge_attempts=config.FINALIZER_MAX_MERGE_ATTEMPTS,
         retry_backoff_seconds=config.FINALIZER_RETRY_BACKOFF_SECONDS,
+        attempt_timeout_seconds=getattr(config, "FINALIZER_ATTEMPT_TIMEOUT_SECONDS", 300.0),
         now_fn=now_fn,
     )
 
@@ -622,14 +790,11 @@ def complete_session_acquisitions(
             continue
 
         terminal = components[-1]  # highest segment_index (ordered ascending)
-        already_complete = (
-            terminal.acquisition_state == ACQUISITION_COMPLETE
-            and all(c.status == STATUS_CLOSED for c in components)
+        already_complete = terminal.acquisition_state == ACQUISITION_COMPLETE and all(
+            c.status == STATUS_CLOSED for c in components
         )
         if not already_complete:
-            _mark_terminal_complete(
-                terminal, termination_reason=termination_reason, now=now
-            )
+            _mark_terminal_complete(terminal, termination_reason=termination_reason, now=now)
 
         try:
             head = repo.mark_merge_pending(logical)
@@ -661,6 +826,8 @@ class OutputReconciliationRefused(RuntimeError):
 
 
 def _require_repairable_session(session_id: int) -> Session:
+    from app.control.orphan_teardown import ownership_teardown_confirmed
+
     session = db.session.get(Session, session_id)
     if session is None:
         raise KeyError(f"session {session_id} not found")
@@ -668,19 +835,18 @@ def _require_repairable_session(session_id: int) -> Session:
         raise OutputReconciliationRefused(
             f"session {session_id} is {session.status!s}, not completed"
         )
-    if session.runtime_port is not None or session.runtime_token is not None:
-        raise OutputReconciliationRefused(
-            f"session {session_id} still carries live runtime connection metadata"
-        )
-
     ownerships = db.session.scalars(
         db.select(RuntimeOwnership).where(RuntimeOwnership.session_id == session_id)
     ).all()
-    unsafe = [row for row in ownerships if row.state != RuntimeOwnershipState.STOPPED]
+    unsafe = [
+        row
+        for row in ownerships
+        if row.state != RuntimeOwnershipState.STOPPED or not ownership_teardown_confirmed(row)
+    ]
     if unsafe:
         states = ", ".join(sorted({str(row.state) for row in unsafe}))
         raise OutputReconciliationRefused(
-            f"session {session_id} still has runtime ownership in state(s): {states}"
+            f"session {session_id} has unconfirmed runtime ownership release in state(s): {states}"
         )
     return session
 
@@ -709,11 +875,9 @@ def _plan_logical_output_repair(
     if components[0].previous_output_id is not None:
         result["reason"] = "head component has a previous_output_id"
         return result
-    for previous, successor in zip(components, components[1:]):
+    for previous, successor in zip(components, components[1:], strict=False):
         if successor.previous_output_id != previous.output_id:
-            result["reason"] = (
-                f"segment {successor.segment_index} does not link to its predecessor"
-            )
+            result["reason"] = f"segment {successor.segment_index} does not link to its predecessor"
             return result
 
     terminal = components[-1]
@@ -807,9 +971,7 @@ def reconcile_stopped_session_outputs(session_id: int, *, apply: bool = False) -
                 continue
 
             components = repo.list_components(logical)
-            repair_ids = {
-                str(component["output_id"]) for component in current["components"]
-            }
+            repair_ids = {str(component["output_id"]) for component in current["components"]}
             for component in components[:-1]:
                 if component.output_id not in repair_ids:
                     continue
@@ -843,6 +1005,12 @@ def reconcile_completed_session_acquisitions() -> list[AcquisitionCompletion]:
     :func:`complete_session_acquisitions` quarantines malformed chains while
     allowing later valid chains from the same session to be scheduled.
     """
+    from app.services.session_completion import reconcile_pending
+
+    reconcile_pending()
+    enrolled = set(
+        db.session.scalars(db.select(Session.id).where(Session.completion_id.is_not(None))).all()
+    )
     session_ids = db.session.scalars(
         db.select(Session.id)
         .where(Session.status == SessionStatus.COMPLETED)
@@ -850,13 +1018,18 @@ def reconcile_completed_session_acquisitions() -> list[AcquisitionCompletion]:
     ).all()
     outcomes: list[AcquisitionCompletion] = []
     for session_id in session_ids:
+        if session_id in enrolled:
+            continue
         # A terminal process state alone cannot certify recorded output. New
         # stop receipts explicitly gate integrity; legacy sessions retain their
         # prior reconciliation policy.
         from app.models.operation import Operation
-        stops = db.session.scalars(db.select(Operation).where(
-            Operation.session_id == session_id, Operation.command == "stop"
-        )).all()
+
+        stops = db.session.scalars(
+            db.select(Operation).where(
+                Operation.session_id == session_id, Operation.command == "stop"
+            )
+        ).all()
         if any((op.details or {}).get("output_integrity_confirmed") is False for op in stops):
             continue
         try:
@@ -883,9 +1056,21 @@ def reconcile_completed_session_acquisitions() -> list[AcquisitionCompletion]:
 MergerRegistry = dict[str, Merger]
 
 
-def resolve_merger(
-    registry: MergerRegistry, sink_type: str
-) -> Merger:
+@dataclass
+class RegistryMerger:
+    """Dispatch format work from an importable module for spawned workers."""
+
+    registry: MergerRegistry
+
+    @property
+    def contained(self):
+        return all(getattr(merger, "contained", False) for merger in self.registry.values())
+
+    def __call__(self, request):
+        return resolve_merger(self.registry, request.sink_type)(request)
+
+
+def resolve_merger(registry: MergerRegistry, sink_type: str) -> Merger:
     """Return a merger for ``sink_type`` or a no-op that fails the attempt.
 
     The fallback keeps the finalizer process alive and the job retryable when
@@ -904,9 +1089,7 @@ def resolve_merger(
     return _no_merger
 
 
-def register_merger(
-    registry: MergerRegistry, sink_type: str, merger: Merger
-) -> MergerRegistry:
+def register_merger(registry: MergerRegistry, sink_type: str, merger: Merger) -> MergerRegistry:
     """Register ``merger`` for ``sink_type`` in ``registry`` (additive, in place).
 
     A ``register``-style hook shared by every format-merger packet: packet 17
@@ -930,13 +1113,14 @@ def build_default_merger_registry() -> MergerRegistry:
     registry: MergerRegistry = {}
 
     # Packet 17 — EDF continuation-component merge.
-    from app.output.edf_merger import edf_staging_merger
+    from app.output.pvfs_finalization import finalize_csv_output, finalize_edf_output
 
-    register_merger(registry, "edf", edf_staging_merger)
+    register_merger(registry, "edf", finalize_edf_output)
+    register_merger(registry, "csv", finalize_csv_output)
 
     # Packet 18 — PVFS continuation-component merge.
-    from app.output.pvfs_merger import pvfs_staging_merger
+    from app.output.pvfs_finalization import finalize_pvfs_output
 
-    register_merger(registry, "pvfs", pvfs_staging_merger)
+    register_merger(registry, "pvfs", finalize_pvfs_output)
 
     return registry

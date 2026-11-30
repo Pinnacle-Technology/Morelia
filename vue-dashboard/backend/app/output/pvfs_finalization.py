@@ -1,0 +1,358 @@
+"""Verify retained recording components before publishing a canonical copy."""
+
+from __future__ import annotations
+
+import csv
+import hashlib
+import json
+import math
+import os
+import shutil
+import uuid
+from dataclasses import replace
+from datetime import timedelta
+from pathlib import Path
+
+from app.finalizer_process.attempt import report_progress
+from app.services.output_finalization import MergeRequest, MergeResult
+
+
+def _digest(path):
+    with open(path, "rb") as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def _dump(path, value):
+    with open(path, "x", encoding="utf-8") as stream:
+        json.dump(value, stream, allow_nan=False)
+        stream.flush()
+        os.fsync(stream.fileno())
+
+
+def _directory(request):
+    base = Path(request.base_path)
+    directory = base.parent / f".final-{request.finalization_id}"
+    directory.mkdir(exist_ok=False)
+    return directory
+
+
+def _warnings(component):
+    warnings = []
+    if component.sample_loss:
+        warnings.append(
+            f"Component {component.output_id}: "
+            f"{component.sample_loss} earlier lost samples remain lost"
+        )
+    if component.byte_loss:
+        warnings.append(
+            f"Component {component.output_id}: {component.byte_loss} earlier lost bytes remain lost"
+        )
+    if component.acquisition_state == "interrupted" or component.termination_reason in (
+        "writer_failure",
+        "forced",
+        "watchdog_crash",
+        "recovery",
+    ):
+        warnings.append(
+            f"Component {component.output_id} was interrupted; "
+            "earlier acquisition loss remains possible"
+        )
+    return warnings
+
+
+def _success(request, directory, temporary, components, *, sample_count=None, extra=None):
+    with open(temporary, "r+b") as artifact:
+        os.fsync(artifact.fileno())
+    details = {
+        **(extra or {}),
+        "components": components,
+        "warnings": list(
+            dict.fromkeys(
+                [
+                    *(extra or {}).get("warnings", []),
+                    *(w for c in components for w in c["warnings"]),
+                ]
+            )
+        ),
+        "verification_sha256": _digest(temporary),
+    }
+    report_progress("verifying", details)
+    result = MergeResult(
+        ok=True,
+        temp_path=str(temporary),
+        published_path=str(directory / ("recording" + Path(request.base_path).suffix)),
+        final_output_id=uuid.uuid4().hex,
+        sample_count=sample_count,
+        details=details,
+    )
+    return result
+
+
+def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
+    from app.finalizer_process.attempt import artifact_version
+    from app.output.pvfs_catalog import attach_catalog, file_digest
+    from app.output.pvfs_merger import PvfsMergeError, _ordered_components, pvfs_staging_merger
+    from app.services.output_finalization import FinalizedFile
+
+    if not request.finalization_required:
+        return pvfs_staging_merger(request)
+    records = []
+    try:
+        if request.pvfs_finalization_mode not in {"separate", "merge"}:
+            raise ValueError("PVFS finalization mode must be separate or merge")
+        ordered = _ordered_components(request)
+        directory = _directory(request)
+        staged = []
+        for component in ordered:
+            report_progress("recovering", {"components": records, "validation_scope": "catalog"})
+            temporary = directory / f"segment-{component.segment_index}.partial.pvfs"
+            attached = attach_catalog(component.path, temporary,
+                                      directory / f"catalog-{component.segment_index}")
+            digest = file_digest(temporary)
+            if attached["status"] == "catalog_present" and digest != attached["source_sha256"]:
+                raise ValueError("The recording changed during catalog inspection")
+            record = {
+                **attached,
+                "output_id": component.output_id,
+                "source_path": component.path,
+                "verified_path": str(temporary),
+                "verified_sha256": digest,
+                "warnings": _warnings(component) + attached["warnings"],
+            }
+            records.append(record)
+            staged.append(FinalizedFile(
+                (component.output_id,), str(temporary),
+                str(directory / f"segment-{component.segment_index}.pvfs"),
+                digest, tuple(artifact_version(temporary)),
+            ))
+        scope = "catalog"
+        warnings = [warning for record in records for warning in record["warnings"]]
+        if request.pvfs_finalization_mode == "merge" and len(staged) > 1:
+            for previous, current in zip(records, records[1:], strict=False):
+                for name, channel in current["channel_ranges"].items():
+                    before = previous["channel_ranges"].get(name)
+                    if before is not None and channel["start"] <= before["end"]:
+                        raise ValueError("PVFS continuation components overlap or run backwards in time")
+            report_progress("merging", {"components": records, "validation_scope": "samples"})
+            merged = pvfs_staging_merger(replace(
+                request,
+                components=tuple(replace(component, path=item.temp_path)
+                                 for component, item in zip(ordered, staged, strict=True)),
+                base_path=str(directory / "recording.pvfs"),
+            ))
+            if not merged.ok:
+                return replace(merged, details={**merged.details, "components": records})
+            digest = file_digest(merged.temp_path)
+            staged = [FinalizedFile(tuple(c.output_id for c in ordered), merged.temp_path,
+                                    str(directory / "recording.pvfs"), digest,
+                                    tuple(artifact_version(merged.temp_path)))]
+            warnings.extend(merged.details.get("warnings", []))
+            scope = "samples"
+        report_progress("verifying", {"components": records, "validation_scope": scope})
+        files = [{"output_ids": list(item.output_ids), "path": item.published_path,
+                  "sha256": item.sha256, "artifact_version": list(item.artifact_version),
+                  "validation_scope": scope} for item in staged]
+        fingerprint = (staged[0].sha256 if len(staged) == 1 else
+                       hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
+        details = {"components": records, "files": files, "warnings": list(dict.fromkeys(warnings)),
+                   "validation_scope": scope, "pvfs_finalization_mode": request.pvfs_finalization_mode,
+                   "verification_sha256": fingerprint}
+        result = MergeResult(ok=True, temp_path=staged[0].temp_path,
+                             published_path=staged[0].published_path,
+                             final_output_id=uuid.uuid4().hex, details=details, files=tuple(staged))
+        return result
+    except (PvfsMergeError, ValueError, FileNotFoundError) as exc:
+        return MergeResult(ok=False, reason=str(exc), retryable=False,
+                           details={"components": records, "validation_scope": "catalog"})
+    except Exception as exc:
+        return MergeResult(ok=False, reason=f"PVFS catalog finalization failed: {exc!r}",
+                           details={"components": records, "validation_scope": "catalog"})
+
+
+def _verify_csv(path, component):
+    with open(path, "rb") as stream:
+        if os.fstat(stream.fileno()).st_size == 0:
+            raise ValueError("CSV is empty")
+        stream.seek(-1, os.SEEK_END)
+        if stream.read(1) != b"\n":
+            raise ValueError("CSV has an incomplete trailing record")
+    with open(path, encoding="utf-8", newline="") as stream:
+        reader = csv.reader(stream, strict=True)
+        header = next(reader, [])
+        if not header or len(set(header)) != len(header) or any(not h for h in header):
+            raise ValueError("CSV header is missing or ambiguous")
+        count = 0
+        for row in reader:
+            if len(row) != len(header):
+                raise ValueError("CSV record width differs from its header")
+            count += 1
+    if count == 0 or count < component.row_offset:
+        raise ValueError("CSV lacks the required persisted sample rows")
+    return count
+
+
+def _verify_edf(path, component):
+    from pyedflib import highlevel
+
+    try:
+        signals, headers, _ = highlevel.read_edf(str(path), digital=True)
+    except Exception as exc:
+        raise ValueError(f"EDF component is unreadable: {exc}") from exc
+    if not len(signals) or len(signals) != len(headers) or any(len(s) == 0 for s in signals):
+        raise ValueError("EDF has no usable recorded signals")
+    if min(len(s) for s in signals) < component.row_offset:
+        raise ValueError("EDF lacks the required persisted samples")
+    return len(signals[0])
+
+
+def _finalize_single(request, verify):
+    records = []
+    try:
+        if len(request.components) != 1:
+            raise ValueError(
+                f"{request.sink_type.upper()} continuation verification is unsupported"
+            )
+        component = request.components[0]
+        if component.segment_index != 0 or component.previous_output_id is not None:
+            raise ValueError("single component has an invalid identity chain")
+        directory = _directory(request)
+        source_hash = _digest(component.path)
+        verified = directory / ("verified" + Path(component.path).suffix)
+        shutil.copyfile(component.path, verified)
+        if _digest(verified) != source_hash or _digest(component.path) != source_hash:
+            raise ValueError("recording changed while copying")
+        report_progress("verifying", {"components": records})
+        count = verify(verified, component)
+        receipt = directory / "component.json"
+        record = {
+            "output_id": component.output_id,
+            "status": "verified",
+            "verified_path": str(verified),
+            "receipt_path": str(receipt),
+            "source_sha256": source_hash,
+            "verified_sha256": source_hash,
+            "warnings": _warnings(component),
+        }
+        records.append(record)
+        _dump(receipt, record)
+        temporary = directory / ("recording.partial" + Path(component.path).suffix)
+        shutil.copyfile(verified, temporary)
+        if _digest(temporary) != source_hash:
+            raise ValueError("verified recording copy changed")
+        return _success(request, directory, temporary, records, sample_count=count)
+    except (ValueError, FileNotFoundError, csv.Error, UnicodeError) as exc:
+        return MergeResult(
+            ok=False, reason=str(exc), retryable=False, details={"components": records}
+        )
+    except Exception as exc:
+        return MergeResult(
+            ok=False,
+            reason=f"recording verification failed: {exc!r}",
+            details={"components": records},
+        )
+
+
+def finalize_edf_output(request):
+    if not request.finalization_required:
+        from app.output.edf_merger import edf_staging_merger
+
+        return edf_staging_merger(request)
+    if len(request.components) > 1:
+        return _finalize_edf_chain(request)
+    return _finalize_single(request, _verify_edf)
+
+
+def _finalize_edf_chain(request):
+    from pyedflib import highlevel
+
+    from app.output.edf_merger import EdfMergeError, _ordered_components, edf_staging_merger
+
+    records = []
+    try:
+        ordered = _ordered_components(request)
+        directory = _directory(request)
+        verified_components = []
+        expected_start = None
+        metadata = None
+        for component in ordered:
+            source_hash = _digest(component.path)
+            verified = directory / f"component-{component.segment_index}.edf"
+            shutil.copyfile(component.path, verified)
+            if _digest(verified) != source_hash or _digest(component.path) != source_hash:
+                raise ValueError("EDF recording changed while copying")
+            _verify_edf(verified, component)
+            signals, headers, header = highlevel.read_edf(str(verified), digital=True)
+            durations = [
+                len(values) / float(h.get("sample_frequency", h.get("sample_rate")))
+                for values, h in zip(signals, headers, strict=False)
+            ]
+            if not durations or any(not math.isfinite(d) or d <= 0 for d in durations):
+                raise ValueError("EDF component has an invalid duration")
+            if any(not math.isclose(d, durations[0], abs_tol=1e-6) for d in durations):
+                raise ValueError("EDF channel durations differ")
+            if expected_start is not None and header.get("startdate") != expected_start:
+                raise ValueError(
+                    "EDF continuation time gaps or overlaps cannot be preserved by this merger"
+                )
+            current_metadata = {
+                k: v for k, v in header.items() if k not in ("startdate", "annotations")
+            }
+            if metadata is not None and current_metadata != metadata:
+                raise ValueError("EDF continuation metadata differs")
+            if expected_start is not None and header.get("annotations"):
+                raise ValueError("EDF continuation annotations require a preserving merger")
+            metadata = current_metadata
+            expected_start = header["startdate"] + timedelta(seconds=durations[0])
+            receipt = directory / f"component-{component.segment_index}.json"
+            record = {
+                "output_id": component.output_id,
+                "status": "verified",
+                "verified_path": str(verified),
+                "receipt_path": str(receipt),
+                "source_sha256": source_hash,
+                "verified_sha256": source_hash,
+                "warnings": _warnings(component),
+            }
+            records.append(record)
+            _dump(receipt, record)
+            verified_components.append(replace(component, path=str(verified)))
+            report_progress("verifying", {"components": records})
+        report_progress("merging", {"components": records})
+        result = edf_staging_merger(
+            replace(
+                request,
+                components=tuple(verified_components),
+                base_path=str(directory / "recording.edf"),
+            )
+        )
+        if not result.ok:
+            return replace(
+                result, retryable=False, details={**result.details, "components": records}
+            )
+        return _success(
+            request,
+            directory,
+            Path(result.temp_path),
+            records,
+            sample_count=result.sample_count,
+            extra=result.details,
+        )
+    except (EdfMergeError, ValueError, FileNotFoundError) as exc:
+        return MergeResult(
+            ok=False, reason=str(exc), retryable=False, details={"components": records}
+        )
+    except Exception as exc:
+        return MergeResult(
+            ok=False, reason=f"EDF finalization failed: {exc!r}", details={"components": records}
+        )
+
+
+def finalize_csv_output(request):
+    if not request.finalization_required:
+        return MergeResult(ok=False, reason="no legacy CSV continuation merger is registered")
+    return _finalize_single(request, _verify_csv)
+
+
+finalize_pvfs_output.contained = True
+finalize_edf_output.contained = True
+finalize_csv_output.contained = True

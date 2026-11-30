@@ -367,13 +367,15 @@ def test_scenario_stop_then_restart_allocates_new_output_identity(tmp_path, app,
         cont.write(b"seg1")
         cont.close()
 
+        before_stop = [row.acquisition_state for row in OutputFilesRepository().list_components(logical_a)]
         bind_contextvars(request_id="gate-stop-1")
         stopped = session_service.stop_managed(started.id, supervisor)
         assert stopped.status == SessionStatus.COMPLETED
 
         repo = OutputFilesRepository()
         components = repo.list_components(logical_a)
-        assert components[-1].acquisition_state == ACQUISITION_COMPLETE
+        assert [row.acquisition_state for row in components] == before_stop
+        assert components[0].finalization_required is True
         assert components[0].artifact_state == ARTIFACT_MERGE_PENDING
 
         new_run = create_output_file(

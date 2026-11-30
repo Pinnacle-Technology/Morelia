@@ -302,6 +302,7 @@ class Config:
     FINALIZER_POLL_INTERVAL_SECONDS = float(
         os.environ.get("FINALIZER_POLL_INTERVAL_SECONDS", "5.0")
     )
+    FINALIZER_MAX_IN_FLIGHT = int(os.environ.get("FINALIZER_MAX_IN_FLIGHT", "2"))
     FINALIZER_PROCESS_ENABLED = os.environ.get("FINALIZER_PROCESS_ENABLED", "true").lower() in {
         "1",
         "true",

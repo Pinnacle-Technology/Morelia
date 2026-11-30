@@ -18,6 +18,7 @@ from app.api.schemas import (
     RecoverSessionSchema,
     SessionActivityListQuerySchema,
     SessionActivityPageSchema,
+    SessionCompletionSchema,
     SessionDiagnosticExportQuerySchema,
     SessionDiagnosticListQuerySchema,
     SessionDiagnosticPageSchema,
@@ -207,6 +208,13 @@ def stop_session(payload, session_id):
     force = bool(payload.get("force", False))
     supervisor = current_app.extensions["host_supervisor"]
     return session_service.stop_managed(session_id, supervisor, force=force)
+
+
+@blp.route("/<int:session_id>/commands/finalize", methods=["POST"])
+@blp.response(202, SessionCompletionSchema)
+def retry_finalization(session_id):
+    _require_lifecycle_commands_enabled()
+    return session_service.get(session_id).retry_finalization()
 
 
 @blp.route("/<int:session_id>/commands/recover", methods=["POST"])

@@ -351,7 +351,8 @@ def test_edf_merger_is_registered(app):
     with app.app_context():
         registry = build_default_merger_registry()
         assert "edf" in registry
-        assert resolve_merger(registry, "edf") is edf_staging_merger
+        from app.output.pvfs_finalization import finalize_edf_output
+        assert resolve_merger(registry, "edf") is finalize_edf_output
 
 
 def test_end_to_end_finalization_publishes_merged_edf(tmp_path, app):
