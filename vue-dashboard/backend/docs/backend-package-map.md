@@ -1,5 +1,9 @@
 # Backend Package Map
 
+For classes, declared fields, and method signatures grouped by source file, see
+the [Backend class reference](backend-class-reference.md). Regeneration instructions
+are included in that reference.
+
 This backend is being refactored toward clearer control-plane layers without
 renaming `app/runtime_host`. The runtime host remains the process that owns one
 dataflow and accepts lifecycle commands.

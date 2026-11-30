@@ -1326,6 +1326,8 @@ workflow.
   - stopped_at  : UTC datetime when the runtime was stopped or marked no longer active in the supervision layer.
   - details: JSON object for extra diagnostic/reconciliation metadata in the control-plane persistence layer
 
+- Runtime ownership `started_at`/`stopped_at` above describe process supervision. They are distinct from the proposed session recording timestamps in [Run-now duration plan](run-now-duration-plan.md): session `started_at` is the first successfully recorded sample, `ended_at` is the last confirmed recorded sample, and the timed-run deadline is calculated as `started_at + duration_seconds`. The duration timer starts on first successful recording and continues through data gaps; shutdown timestamps remain in operation/runtime evidence.
+
 - Implement restart-time decision engine: system choose what to do in case they got disconnected mid session and have to come back to a mess.
   - Current decision matrix:
     - queued / claimed with no dispatch recorded:
