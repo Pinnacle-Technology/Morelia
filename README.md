@@ -25,6 +25,10 @@ You can find extensive documentation for the package [here](https://pinnacle-tec
 
 ## Installation
 
+For a fresh Windows machine running the dashboard in WSL with USB passthrough,
+use the [Windows/WSL bootstrap scripts](scripts/README.md). They install WSL,
+Ubuntu, Python, Node.js, Git, USB support, and the project dependencies.
+
 Create and activate a virtual environment, then install with pip:
 
 - **Windows:** `python -m venv venv` then `venv\Scripts\activate`
