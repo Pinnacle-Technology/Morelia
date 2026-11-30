@@ -4,10 +4,13 @@ Templates reference device templates by path + content hash and carry the full
 canonical ``sinks[]`` collection through the API create/list/get/export routes.
 """
 
+from unittest.mock import patch
+
 import pytest
 
 from app import create_app
 from app.database import db
+from app.services import session_templates
 
 API = "/api/v1/session-templates"
 DEVICE_TEMPLATES_API = "/api/v1/device-templates"
@@ -51,8 +54,10 @@ _EXPECTED_MULTI_SINKS = [
 
 @pytest.fixture
 def app(tmp_path):
-    """Isolated app so device-template files never touch shared ``instance/``."""
-    application = create_app("testing", {"DEVICE_TEMPLATE_DIR": str(tmp_path / "device-templates")})
+    application = create_app("testing", {
+        "DEVICE_TEMPLATE_DIR": str(tmp_path / "device-templates"),
+        "SESSION_TEMPLATE_DIR": str(tmp_path / "session-templates"),
+    })
     with application.app_context():
         db.create_all()
     return application
@@ -103,6 +108,47 @@ def test_post_creates_multi_sink_template_and_get_routes_return_it(client):
     shown = client.get(f"{API}/bench-session")
     assert shown.status_code == 200
     assert shown.get_json()["content"] == body["content"]
+
+
+def test_open_by_id_reads_one_file_and_scans_only_if_its_path_is_missing(client, tmp_path):
+    device = _create_device_template(client)
+    response = client.post(API, json={
+        "name": "bench",
+        "device_flows": [{"device_template_path": device["file_path"], "sink_type": "csv"}],
+    })
+    assert response.status_code == 201
+    template = response.get_json()
+    detail_url = f"{API}/{template['template_id']}"
+    source_url = f"/api/v1/session-template-sources/{template['reference']}"
+    path = tmp_path / template["reference"]
+    original = path.read_text(encoding="utf-8")
+    # An independently named file can have the same stem as a registry ID.
+    path.with_name(f"{template['template_id']}.toml").write_text("invalid", encoding="utf-8")
+
+    with patch.object(session_templates, "_iter_library_files", wraps=session_templates._iter_library_files) as scan:
+        assert client.get(detail_url).get_json()["template_id"] == template["template_id"]
+        assert client.get(source_url).get_json()["toml"] == original
+        path.write_text(original.replace("bench-rig.toml", "other-rig.toml"), encoding="utf-8")
+        assert client.get(detail_url).get_json()["state"] == "CHANGED"
+        path.write_text("invalid", encoding="utf-8")
+        assert client.get(detail_url).get_json()["state"] == "INVALID"
+        path.write_text(original, encoding="utf-8")
+        assert client.get(detail_url).get_json()["state"] == "ACTIVE"
+        scan.assert_not_called()
+
+        renamed = path.rename(path.with_name("renamed.toml"))
+        result = client.get(detail_url).get_json()
+        assert result["reference"] == f"session-templates/{renamed.name}"
+        assert result["template_id"] == template["template_id"]
+        assert result["state"] == "ACTIVE"
+        scan.assert_called_once()
+
+        scan.reset_mock()
+        renamed.unlink()
+        result = client.get(detail_url).get_json()
+        assert result["state"] == "MISSING"
+        assert not result["runnable"]
+        scan.assert_called_once()
 
 
 def test_post_legacy_flattened_sink_normalizes_to_sinks_list(client):

@@ -144,11 +144,7 @@ def assignment_plan(reference):
 @blp.route("/<path:reference>", methods=["GET"])
 @blp.response(200, SessionTemplateSchema)
 def get_session_template(reference):
-    template = session_template_service.get_by_reference(reference)
-    if template is None:
-        template = session_template_service.get_by_name(reference)
-    if template is None:
-        template = session_template_service.get_by_id(reference)
+    template = session_template_service.get_detail(reference)
     if template is None:
         raise SessionTemplateNotFound(reference)
     return template

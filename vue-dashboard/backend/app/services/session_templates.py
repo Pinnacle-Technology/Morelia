@@ -345,40 +345,44 @@ def _stat_signature(path: Path) -> tuple[int, int, int, int] | None:
     return stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns
 
 
+def _snapshot_file(path: Path) -> _FileObservation | None:
+    safe_path = _direct_file(path)
+    if safe_path is None:
+        return None
+    before = _stat_signature(safe_path)
+    if before is None:
+        return None
+    warnings: list[str] = []
+    try:
+        content = _load_library_file(safe_path)
+        observed_hash = _content_hash(content)
+    except (OSError, ValueError, SessionTemplateNotFound) as exc:
+        content = None
+        observed_hash = None
+        warnings.append(str(exc))
+    after = _stat_signature(safe_path)
+    if after != before:
+        content = None
+        observed_hash = None
+        warnings.append(f"template file {safe_path.name!r} changed during reconciliation")
+    return _FileObservation(
+        path=safe_path,
+        relative_path=safe_path.name,
+        content=content,
+        observed_hash=observed_hash,
+        filesystem_identity=_filesystem_identity(safe_path),
+        warnings=tuple(warnings),
+    )
+
+
 def _snapshot_library() -> list[_FileObservation]:
     """Read one stable, deterministic snapshot without mutating registry state."""
 
     observations: list[_FileObservation] = []
     for path in _iter_library_files():
-        safe_path = _direct_file(path)
-        if safe_path is None:
-            continue
-        before = _stat_signature(safe_path)
-        if before is None:
-            continue
-        warnings: list[str] = []
-        try:
-            content = _load_library_file(safe_path)
-            observed_hash = _content_hash(content)
-        except (OSError, ValueError, SessionTemplateNotFound) as exc:
-            content = None
-            observed_hash = None
-            warnings.append(str(exc))
-        after = _stat_signature(safe_path)
-        if after != before:
-            content = None
-            observed_hash = None
-            warnings.append(f"template file {safe_path.name!r} changed during reconciliation")
-        observations.append(
-            _FileObservation(
-                path=safe_path,
-                relative_path=safe_path.name,
-                content=content,
-                observed_hash=observed_hash,
-                filesystem_identity=_filesystem_identity(safe_path),
-                warnings=tuple(warnings),
-            )
-        )
+        observation = _snapshot_file(path)
+        if observation is not None:
+            observations.append(observation)
     return sorted(observations, key=lambda item: item.relative_path.lower())
 
 
@@ -693,14 +697,9 @@ def _missing_axes(row: SessionTemplate) -> tuple[str, str]:
     return row.lifecycle_state, "MISSING"
 
 
-def _reconcile_row(
-    row: SessionTemplate,
-    observation: _FileObservation,
-    *,
-    lifecycle_state: str,
-    integrity_state: str,
-) -> SessionTemplate:
-    return _repository.reconcile(
+def _reconcile_observed_row(row: SessionTemplate, observation: _FileObservation) -> None:
+    lifecycle_state, integrity_state = _observed_axes(row, observation)
+    _repository.reconcile(
         row.template_id,
         relative_path=observation.relative_path,
         registered_hash=row.registered_hash,
@@ -710,6 +709,8 @@ def _reconcile_row(
         integrity_state=integrity_state,
         lineage_parent_id=row.lineage_parent_id,
     )
+    if lifecycle_state == "ACTIVE" and integrity_state == "MATCHED" and observation.content:
+        _sync_dependencies(row.template_id, observation.content)
 
 
 def _dependency_fingerprints(content: Mapping[str, Any]) -> list[dict[str, str]]:
@@ -766,15 +767,7 @@ def _reconcile_snapshot(observations: list[_FileObservation]) -> None:
             observation = observations_by_path.get(owner.relative_path)
             if observation is None:
                 continue
-            lifecycle_state, integrity_state = _observed_axes(owner, observation)
-            owner = _reconcile_row(
-                owner,
-                observation,
-                lifecycle_state=lifecycle_state,
-                integrity_state=integrity_state,
-            )
-            if lifecycle_state == "ACTIVE" and integrity_state == "MATCHED" and observation.content:
-                _sync_dependencies(owner.template_id, observation.content)
+            _reconcile_observed_row(owner, observation)
             claimed_paths.add(observation.relative_path)
 
         # Missing owners next use filesystem identity, then a unique hash. A
@@ -798,15 +791,7 @@ def _reconcile_snapshot(observations: list[_FileObservation]) -> None:
             if selected is None and not identity_matches and len(hash_matches) == 1:
                 selected = hash_matches[0]
             if selected is not None:
-                lifecycle_state, integrity_state = _observed_axes(owner, selected)
-                owner = _reconcile_row(
-                    owner,
-                    selected,
-                    lifecycle_state=lifecycle_state,
-                    integrity_state=integrity_state,
-                )
-                if lifecycle_state == "ACTIVE" and integrity_state == "MATCHED" and selected.content:
-                    _sync_dependencies(owner.template_id, selected.content)
+                _reconcile_observed_row(owner, selected)
                 claimed_paths.add(selected.relative_path)
                 continue
             lifecycle_state, integrity_state = _missing_axes(owner)
@@ -835,6 +820,25 @@ def _state_warning(state: str, relative_path: str) -> str | None:
     return messages.get(state)
 
 
+def _registered_resource(row: SessionTemplate, observation: _FileObservation | None) -> SessionTemplateFile:
+    warnings = builtins.list(observation.warnings) if observation is not None else []
+    if observation is None and row.lifecycle_state == "ARCHIVED":
+        warnings.append(f"registered template file {row.relative_path!r} is missing")
+    if (
+        observation is not None
+        and row.lifecycle_state == "ARCHIVED"
+        and row.observed_hash is not None
+        and row.observed_hash != row.registered_hash
+    ):
+        warnings.append("archived template file differs from its registered revision")
+    state_warning = _state_warning(row.state, row.relative_path)
+    if state_warning is not None:
+        warnings.append(state_warning)
+    return _attach_reference_warnings(
+        SessionTemplateFile(row, observation.content if observation else None, warnings, observation=observation)
+    )
+
+
 def _catalog_from_snapshot(observations: list[_FileObservation]) -> builtins.list[SessionTemplateFile]:
     """Join reconciled metadata to immutable disk observations for API consumption."""
 
@@ -851,29 +855,7 @@ def _catalog_from_snapshot(observations: list[_FileObservation]) -> builtins.lis
             claimed_paths.add(observation.relative_path)
             if observation.observed_hash is not None:
                 duplicate_targets.setdefault(observation.observed_hash, row.template_id)
-        warnings = builtins.list(observation.warnings) if observation is not None else []
-        if observation is None and row.lifecycle_state == "ARCHIVED":
-            warnings.append(f"registered template file {row.relative_path!r} is missing")
-        if (
-            observation is not None
-            and row.lifecycle_state == "ARCHIVED"
-            and row.observed_hash is not None
-            and row.observed_hash != row.registered_hash
-        ):
-            warnings.append("archived template file differs from its registered revision")
-        state_warning = _state_warning(row.state, row.relative_path)
-        if state_warning is not None:
-            warnings.append(state_warning)
-        result.append(
-            _attach_reference_warnings(
-                SessionTemplateFile(
-                    row,
-                    observation.content if observation is not None else None,
-                    warnings,
-                    observation=observation,
-                )
-            )
-        )
+        result.append(_registered_resource(row, observation))
 
     missing_owners = [
         row
@@ -991,8 +973,12 @@ def list() -> builtins.list[SessionTemplateFile]:  # noqa: A001
 def get_by_name(name: str) -> SessionTemplateFile | None:
     """Prefer the active revision when several historical rows share a display name."""
 
+    return _match_name(catalog(), name)
+
+
+def _match_name(rows: list[SessionTemplateFile], name: str) -> SessionTemplateFile | None:
     normalized = _normalize_name(name)
-    matches = [template for template in catalog() if template.name == normalized]
+    matches = [template for template in rows if template.name == normalized]
     return (
         min(
             matches,
@@ -1022,11 +1008,41 @@ def get_by_id(template_id: str) -> SessionTemplateFile | None:
     historical = _repository.get_by_id(template_id)
     if historical is None or historical.lifecycle_state != "REPLACED":
         return None
+    return _superseded_revision(historical)
+
+
+def _superseded_revision(row: SessionTemplate) -> SessionTemplateFile:
     return SessionTemplateFile(
-        historical,
+        row,
         None,
         ["A newer active revision superseded this historical revision."],
     )
+
+
+def get_detail(reference: str) -> SessionTemplateFile | None:
+    with _reconciliation_lock:
+        row = _repository.get_by_id(reference)
+        if row is None:
+            rows = catalog()
+            relative_path = _relative_reference(reference)
+            for template in rows:
+                if template.relative_path == relative_path:
+                    return template
+            return _match_name(rows, reference)
+        if row.lifecycle_state == "REPLACED":
+            return _superseded_revision(row)
+
+        observation = _snapshot_file(_library_dir() / row.relative_path)
+        if observation is None or observation.relative_path != row.relative_path:
+            return get_by_id(reference)
+        try:
+            with transaction():
+                _reconcile_observed_row(row, observation)
+        except OperationalError as exc:
+            if "locked" not in str(exc).lower():
+                raise
+            return get_by_id(reference)
+        return _registered_resource(row, observation)
 
 
 @dataclass(frozen=True)
@@ -1424,9 +1440,8 @@ class _PlanTemplate:
 def read_source(reference: str) -> str:
     """Read one direct flat-library TOML file for the repair editor."""
 
-    template = get_by_reference(reference)
     path = _library_file_for_reference(reference)
-    if template is None or path is None:
+    if path is None or path.name != _relative_reference(reference):
         raise SessionTemplateNotFound(reference)
     try:
         if path.stat().st_size > 1_000_000:
