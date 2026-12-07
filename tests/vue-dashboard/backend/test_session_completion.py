@@ -129,6 +129,24 @@ def test_valid_files_without_release_never_complete(app, tmp_path):
             session_completion.retry(session.id)
 
 
+@pytest.mark.parametrize("missing_field", ["verification_sha256", "canonical_path"])
+def test_merged_output_without_publication_evidence_is_retryable(app, client, tmp_path, missing_field):
+    with app.app_context():
+        session, op, rows = seed(tmp_path)
+        release(session, op)
+        verified(rows[0], tmp_path)
+        setattr(rows[0], missing_field, None)
+        db.session.commit()
+        session_id = session.id
+    snapshot = client.get(f"/api/v1/sessions/{session_id}/status").json
+    completion = snapshot["completion"]
+    assert completion["phase"] == snapshot["sinks"][0]["output"]["finalization_phase"] == "attention"
+    assert completion["retryable"] and not completion["start_blocked"]
+    assert "publication evidence" in completion["blockers"][0]["message"]
+    retry = client.post(f"/api/v1/sessions/{session_id}/commands/finalize", json={})
+    assert retry.status_code == 202 and retry.json["phase"] == "recovering"
+
+
 def test_missing_expected_recording_cannot_disappear_from_count(app, tmp_path):
     with app.app_context():
         session, op, rows = seed(tmp_path, expected=2)
@@ -139,6 +157,7 @@ def test_missing_expected_recording_cannot_disappear_from_count(app, tmp_path):
         assert result["outputs_ready"] == 1
         assert result["phase"] == "attention"
         assert "missing" in result["blockers"][0]["message"]
+        assert result["retryable"] is False
 
 
 def test_successful_sibling_does_not_hide_blocked_output(app, tmp_path):
@@ -155,6 +174,31 @@ def test_successful_sibling_does_not_hide_blocked_output(app, tmp_path):
         assert result["phase"] == "attention"
         assert result["outputs_ready"] == 1
         assert result["blockers"][0]["message"] == "Catalog pairing is ambiguous"
+        assert result["retryable"] is True
+
+
+def test_completion_exposes_the_device_for_each_output_issue(app, client, tmp_path):
+    with app.app_context():
+        session, op, rows = seed(tmp_path, expected=1)
+        manifest = db.session.scalar(db.select(RuntimeManifest))
+        flow = manifest.content["device_flows"][0]
+        manifest.content = {"device_flows": [{**flow, "nickname": "12"}]}
+        db.session.commit()
+        release(session, op)
+        verified(rows[0], tmp_path)
+        rows[0].sample_loss = 1
+        rows[0].finalization_details = {**rows[0].finalization_details, "warnings": ["Catalogs differ."]}
+        (tmp_path / "component-0-verified.csv").unlink()
+        db.session.commit()
+        session_id = session.id
+    completion = client.get(f"/api/v1/sessions/{session_id}/status").json["completion"]
+    assert completion["outputs_ready"] == 0
+    blocker, = completion["blockers"]
+    warnings = {warning["code"]: warning for warning in completion["warnings"]}
+    for issue in (blocker, warnings["recording_warning"], warnings["recording_loss"]):
+        assert issue["device_id"] == "source"
+        assert issue["device_label"] == "12"
+    assert "device_id" not in warnings["recording_interrupted"]
 
 
 def test_inventory_freeze_rejects_late_component(app, tmp_path):
@@ -218,16 +262,71 @@ def test_explicit_retry_is_file_only_and_preserves_monotonic_fence(
         assert row.finalization_details["manual_retry_after_token"] == 5
 
 
-def test_start_admission_blocks_until_ready_including_force(app, tmp_path):
+def test_start_admission_opens_on_release_with_a_missing_required_recording(app, tmp_path):
     with app.app_context():
-        session, op, rows = seed(tmp_path)
-        release(session, op)
+        session, op, rows = seed(tmp_path, expected=2)
         with pytest.raises(CommandInFlight) as failure, transaction():
             session_completion.require_start_allowed(123)
         assert failure.value.code == "recording_finalization_pending"
+        release(session, op)
+        assert session.status == SessionStatus.COMPLETED
+        assert session.recording_completion()["phase"] == "attention"
+        assert session.recording_completion()["start_blocked"] is False
+        with transaction():
+            session_completion.require_start_allowed(123)
         verified(rows[0], tmp_path)
         with transaction():
             session_completion.require_start_allowed(123)
+
+
+def test_retry_leaves_automatic_attempt_alone_while_retrying_failed_sibling(app, client, tmp_path):
+    with app.app_context():
+        session, op, rows = seed(tmp_path, count=2, expected=3)
+        release(session, op)
+        waiting, failed = rows
+        waiting.artifact_state = "merge_failed"
+        waiting.finalization_phase = "retry_wait"
+        waiting.finalizer_fence_token = 3
+        failed.artifact_state = "merge_blocked"
+        failed.finalization_phase = None
+        db.session.commit()
+        session_id = session.id
+    url = f"/api/v1/sessions/{session_id}"
+    completion = client.get(url + "/status").json["completion"]
+    assert completion["retryable"]
+    assert {out["logical_sink_id"]: out["retryable"] for out in completion["outputs"]} == {
+        "logical-0": False, "logical-1": True, None: False,
+    }
+    assert any("No output was registered" in issue["message"] for issue in completion["blockers"])
+    for _ in range(2):
+        response = client.post(url + "/commands/finalize", json={})
+        assert response.status_code == 202
+        assert response.json["retryable"] is False
+        assert response.json["start_blocked"] is False
+        with app.app_context():
+            waiting, failed = db.session.scalars(db.select(OutputFile).order_by(OutputFile.id)).all()
+            assert (waiting.artifact_state, waiting.finalization_phase) == ("merge_failed", "retry_wait")
+            assert "manual_retry_after_token" not in waiting.finalization_details
+            assert failed.finalization_phase == "queued"
+
+
+def test_retry_becomes_available_when_registered_source_returns(app, client, tmp_path):
+    with app.app_context():
+        session, op, rows = seed(tmp_path)
+        release(session, op)
+        verified(rows[0], tmp_path)
+        session_id = session.id
+    (tmp_path / "component-0-verified.csv").unlink()
+    source = tmp_path / "original-0.csv"
+    moved = source.rename(tmp_path / "archived.csv")
+    url = f"/api/v1/sessions/{session_id}"
+    completion = client.get(url + "/status").json["completion"]
+    assert completion["phase"] == "attention" and completion["retryable"] is False
+    assert completion["start_blocked"] is False
+    assert client.post(url + "/commands/finalize", json={}).json["phase"] == "attention"
+    moved.rename(source)
+    assert client.get(url + "/status").json["completion"]["retryable"]
+    assert client.post(url + "/commands/finalize", json={}).json["phase"] == "recovering"
 
 
 def test_non_launch_cancellation_is_explicit_empty_inventory(app):
@@ -253,6 +352,28 @@ def test_status_api_exposes_same_authoritative_result(app, client, tmp_path):
     assert response.status_code == 200
     assert response.json["completion"]["phase"] == "ready"
     assert response.json["session"]["completion"] == response.json["completion"]
+
+
+def test_one_status_response_uses_one_recording_readiness_snapshot(app, client, tmp_path, monkeypatch):
+    with app.app_context():
+        session, op, rows = seed(tmp_path)
+        release(session, op)
+        verified(rows[0], tmp_path)
+        session_id = session.id
+    check = session_completion.artifact_is_current
+    path = tmp_path / "component-0-verified.csv"
+
+    def remove_after_check(row, components):
+        current = check(row, components)
+        path.unlink(missing_ok=True)
+        return current
+
+    monkeypatch.setattr(session_completion, "artifact_is_current", remove_after_check)
+    for expected in ("ready", "attention"):
+        response = client.get(f"/api/v1/sessions/{session_id}/status").json
+        assert response["completion"]["phase"] == expected
+        assert response["session"]["completion"] == response["completion"]
+        assert response["sinks"][0]["output"]["finalization_phase"] == expected
 
 
 def test_repeated_release_retains_earlier_recording_warning(app, tmp_path):

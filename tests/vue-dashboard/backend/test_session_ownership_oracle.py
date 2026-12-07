@@ -161,7 +161,8 @@ def test_oracle_null_inventory_blocks_but_confirmed_nonlaunch_empty_passes(app):
         assert session.recording_completion()["phase"] == "ready"
         session.recording_inventory = None
         db.session.commit()
-        assert session.recording_completion()["start_blocked"] is True
+        assert session.recording_completion()["phase"] == "attention"
+        assert session.recording_completion()["start_blocked"] is False
 
 
 def test_oracle_changed_operation_command_revokes_release(app):
@@ -180,7 +181,8 @@ def test_oracle_required_recording_cannot_disappear_from_inventory(app):
                 {"device_id": "device", "sink_id": "required", "sink_type": "csv"}
             ]
         )
-        assert session.recording_completion()["start_blocked"] is True
+        assert session.recording_completion()["phase"] == "attention"
+        assert session.recording_completion()["start_blocked"] is False
 
 
 def test_oracle_start_operation_cannot_enroll_completion(app):
@@ -288,7 +290,7 @@ def test_oracle_http_reads_real_migrated_database(old_db, tmp_path):
 
     path, config = old_db
     enroll_old(path)
-    command.upgrade(config, "0003")
+    command.upgrade(config, "head")
     application = create_app(
         "testing",
         config_overrides={
@@ -302,6 +304,7 @@ def test_oracle_http_reads_real_migrated_database(old_db, tmp_path):
     assert payload["command_id"] == "stop-command"
     assert payload["completion"]["id"] == "completion-1"
     assert payload["completion"]["phase"] == "ready"
+    assert payload["completion"]["start_blocked"] is False
 
 
 def test_oracle_late_required_output_blocks_an_empty_frozen_inventory(app):
@@ -322,7 +325,8 @@ def test_oracle_late_required_output_blocks_an_empty_frozen_inventory(app):
             )
         )
         db.session.commit()
-        assert session.recording_completion()["start_blocked"] is True
+        assert session.recording_completion()["phase"] == "attention"
+        assert session.recording_completion()["start_blocked"] is False
 
 
 def test_oracle_current_selection_does_not_release_hidden_predecessor(app):
@@ -457,11 +461,13 @@ def test_oracle_normal_verified_artifact_blocks_when_changed_or_digest_removed(
         assert session.recording_completion()["phase"] == "ready"
         row.verification_sha256 = None
         db.session.commit()
-        assert session.recording_completion()["start_blocked"] is True
+        assert session.recording_completion()["phase"] != "ready"
+        assert session.recording_completion()["start_blocked"] is False
         row.verification_sha256 = hashlib.sha256(artifact.read_bytes()).hexdigest()
         db.session.commit()
         artifact.write_bytes(b"time,value\n0,700000\n")
-        assert session.recording_completion()["start_blocked"] is True
+        assert session.recording_completion()["phase"] == "attention"
+        assert session.recording_completion()["start_blocked"] is False
 
 
 def test_oracle_truly_empty_database_upgrade_and_downgrade(tmp_path):

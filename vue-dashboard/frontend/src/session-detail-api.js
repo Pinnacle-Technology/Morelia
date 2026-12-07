@@ -16,7 +16,7 @@ export function normalizeSessionDetail(response) {
     throw new TypeError("The session status API returned an unusable response shape.");
   }
 
-  const model = { ...response };
+  const model = { ...response, completion: response.completion ?? response.session.completion };
   for (const field of COLLECTION_FIELDS) {
     model[field] = Array.isArray(response[field]) ? response[field] : [];
   }

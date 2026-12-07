@@ -487,6 +487,37 @@ def available_pod():
                             label="Test pod", availability="available")
 
 
+@pytest.mark.parametrize("mode", ["immediate", "scheduled"])
+def test_next_run_dispatches_with_missing_csv_from_completed_session(client, app, scheduled_payload, mode):
+    from app.database import db
+    from app.models.session import Session
+    from app.services import sessions
+
+    due_at, payload = scheduled_payload
+    with app.app_context():
+        previous = Session(name="Previous run", status=SessionStatus.ACTIVE, dataflow_id="previous",
+                           device_flows=[{"device_id": "source", "sinks": [{"type": "csv", "sink_id": "csv"}]}])
+        db.session.add(previous)
+        db.session.commit()
+        stop = sessions.accept_manual_stop(previous)
+        with transaction():
+            sessions._complete_proven_stop(previous, stop, {"teardown_confirmed": True})
+        assert previous.status == SessionStatus.COMPLETED
+        assert previous.recording_completion()["phase"] == "attention"
+
+    supervisor = Mock(spec=["spawn", "dispatch"])
+    app.extensions["host_supervisor"] = supervisor
+    if mode == "immediate":
+        payload["execution"] = {"mode": "immediate"}
+    response = client.post(RUNS_API, json=payload)
+    assert response.status_code == 202, response.get_json()
+    if mode == "scheduled":
+        scheduler_pass(app, due_at, FakeDiscoveryProvider([available_pod()]), supervisor)
+    session_id = response.get_json()["id"]
+    assert client.get(f"{SESSIONS_API}{session_id}").get_json()["status"] == "starting"
+    supervisor.dispatch.assert_called_once()
+
+
 @pytest.mark.parametrize("legacy_schedule", [False, True], ids=["zero-grace", "legacy"])
 def test_missing_device_cancels_without_grace(client, app, scheduled_payload, legacy_schedule):
     due_at, payload = scheduled_payload

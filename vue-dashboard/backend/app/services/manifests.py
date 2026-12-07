@@ -401,7 +401,7 @@ def _build_manifest(
                     source_nickname=source_nickname,  # type: ignore[arg-type]
                     session_id_for_errors=session_id_for_errors,
                     validate_sink_locations=validate_sink_locations,
-                    create_dir=session_id_for_errors is not None,
+                    create_dir=session_id_for_errors is not None and validate_sink_locations,
                     default_file_ordinal=ordinal,
                 )
             )

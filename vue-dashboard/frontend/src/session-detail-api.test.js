@@ -49,3 +49,11 @@ it("rejects a structurally unusable response", async () => {
   vi.stubGlobal("fetch", vi.fn(async () => ({ ok: true, json: async () => ({}) })));
   await expect(loadSessionDetail(7)).rejects.toThrow("unusable response shape");
 });
+
+it("exposes session-level completion to the detail page and prefers a current status projection", () => {
+  const stored = { phase: "recovering" };
+  const current = { phase: "ready" };
+  const session = { id: 7, completion: stored };
+  expect(normalizeSessionDetail({ session }).completion).toBe(stored);
+  expect(normalizeSessionDetail({ session, completion: current }).completion).toBe(current);
+});

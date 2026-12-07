@@ -39,13 +39,15 @@ The session freezes its PVFS finalization mode when it releases the recordings. 
 
 Session detail, catalog, and status responses expose `completion`. Each completion output and sink output now includes `files` and `validation_scope`. A file entry has `path`, `output_ids`, `sha256`, and `artifact_version`. `canonical_path` is populated only for a single result; clients must use `files` for separate multi-segment results. `components_finalized` is the preferred progress count; `components_verified` remains a compatibility alias. Catalog scope means attachment checks, not sample integrity certification. Its phases are `stopping`, `recovering`, `merging`, `verifying`, `ready`, and `attention`. It includes output and component counts, release and inventory proof, warnings, blockers, `retryable`, and `start_blocked`.
 
-For outputs enrolled in this workflow, `app/services/session_status.py:_sink_outputs` exposes a canonical path only when the same release, inventory, and artifact checks pass. Their merged flag alone cannot produce a verified badge. Historical outputs that were never enrolled retain their earlier status projection.
+The status API uses one readiness check per output for the session summary, the nested session, and the sink details. A recording can need attention after the devices have been released. In that case the operator can start another experiment. The dashboard offers **Retry recovery** when at least one blocked output has file work the finalizer can retry.
 
-`POST /api/v1/sessions/<id>/commands/finalize` calls `Session.retry_finalization` to retry released file work. It does not issue another device Stop. The retry preserves the frozen inventory and fence sequence, resets the attempt budget, and also handles a published artifact that was removed or changed.
+Each completion output exposes `retryable`. After device release, the dashboard offers Retry when at least one output matches the frozen inventory, its registered source files are present, and finalization has stopped with an error or its published file needs manual recovery. A required recording that was never registered appears in the diagnostics. Restoring a missing source to its registered path makes it available for reprocessing on the next check.
 
-In the frontend, `src/stop-progress.js` polls independently of the Stop request. It restores observation after refresh and rejects inconsistent readiness proof. `src/components/StopProgressDialog.vue` displays the blocking animated phases. Attention stops the animation and exposes diagnostics and retry. `src/App.vue` connects the controller and Start guard. `src/pages/SessionDetailPage.vue` can reopen completion details after dismissal.
+`POST /api/v1/sessions/<id>/commands/finalize` checks the same rule for each output. It queues eligible outputs with a fresh attempt budget and preserves their fence sequence. Outputs already queued, running, or awaiting an automatic retry or recheck keep their existing progress.
 
-Closing the browser does not cancel backend file work. Dismissing attention does not unlock Start. Backend admission remains authoritative across browsers and restarts.
+The dashboard closes the Stop dialog when the backend confirms device release. The session detail page lets the operator reopen recording progress, inspect issues, or retry eligible file work.
+
+The next run can start as soon as all enrolled Stops have confirmed device release. Recording recovery, merging, and verification continue on the server even after the browser closes. A missing or changed file affects the previous session’s recording status. Start checks the stored release evidence across browsers and restarts.
 
 ## Parallel file finalization
 

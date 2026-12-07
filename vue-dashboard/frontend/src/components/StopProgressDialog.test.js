@@ -4,9 +4,9 @@ import { expect, it } from "vitest";
 import StopProgressDialog from "./StopProgressDialog.vue";
 import { describeStopProgress } from "../stop-progress";
 
-const render = (phase, extra = {}, reviewingReady = false) => renderToString(createSSRApp(StopProgressDialog, {
-  progress: { reviewingReady, ...describeStopProgress({ completion: {
-    id: 1, phase, release_confirmed: true, inventory_frozen: true,
+const render = (phase, extra = {}, reviewing = false) => renderToString(createSSRApp(StopProgressDialog, {
+  progress: { reviewing, ...describeStopProgress({ completion: {
+    id: 1, phase, release_confirmed: phase !== "stopping", start_blocked: phase === "stopping", inventory_frozen: true,
     components_total: 1, components_verified: 1, outputs_total: 1, outputs_ready: 1,
     warnings: [], blockers: [], ...extra,
   } }) },
@@ -43,6 +43,26 @@ it("hides recovery when retry is unavailable", async () => {
   expect(await render("attention", { retryable: false })).not.toContain("Retry recovery");
 });
 
+it("lists each completion issue once with just the affected devices", async () => {
+  const deviceIssues = Array.from({ length: 13 }, (_, i) => ({
+    device_id: `pod-${i + 1}`, device_label: String(i + 1),
+  }));
+  const html = await render("attention", {
+    components_total: 13, components_verified: 13, outputs_total: 13, outputs_ready: 0,
+    blockers: deviceIssues.map(device => ({ ...device, message: "Verified file missing." })),
+    warnings: [deviceIssues[12], deviceIssues[2], deviceIssues[0], deviceIssues[2]]
+      .map(device => ({ ...device, message: "Catalogs differ." }))
+      .concat([{ device_id: "pod-A", message: "Catalog unreadable." }, { code: "session_warning" }]),
+  });
+  expect(html.match(/Verified file missing\./g)).toHaveLength(1);
+  expect(html.match(/Catalogs differ\./g)).toHaveLength(1);
+  expect(html).toContain("Verified file missing. (devices 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13)");
+  expect(html).toContain("Catalogs differ. (devices 1, 3, 13)");
+  expect(html).toContain("Catalog unreadable. (device pod-A)");
+  expect(html).toContain("session_warning</li>");
+  expect(html).toContain("0 of 13 required outputs ready");
+});
+
 it("shows verified completion with warnings without requesting confirmation", async () => {
   const html = await render("ready", { warnings: [{ code: "sample_loss", message: "12 samples were lost." }] });
   expect(html).toContain("Completed with warnings");
@@ -51,8 +71,8 @@ it("shows verified completion with warnings without requesting confirmation", as
   expect(html).not.toContain("stop-progress__spinner");
 });
 
-it("lets the operator close a completed recording summary opened for review", async () => {
-  expect(await render("ready", {}, true)).toContain("Close");
+it.each(["recovering", "merging", "verifying", "attention", "ready"])("lets the operator leave a released recording in %s", async (phase) => {
+  expect(await render(phase, {}, true)).toContain("Close");
 });
 
 it("describes catalog checks and omits combining for separate PVFS files", async () => {

@@ -1,17 +1,31 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { BUSY_STOP_PHASES, createStopProgress, describeStopProgress, shouldObserveCompletion } from "./stop-progress";
+import { BUSY_STOP_PHASES, createStopProgress, describeStartBlock, describeStopProgress, shouldObserveCompletion } from "./stop-progress";
 
 const snapshot = (phase = "stopping", extra = {}) => ({
   session: { id: 7, status: phase === "stopping" ? "stopping" : "completed" },
   completion: { id: 12, phase, release_confirmed: phase !== "stopping", inventory_frozen: phase !== "stopping",
     outputs_total: 2, outputs_ready: phase === "ready" ? 2 : 0, components_total: 4,
     components_verified: phase === "ready" ? 4 : 1, warnings: [], blockers: [], retryable: false,
-    start_blocked: phase !== "ready", ...extra },
+    start_blocked: phase === "stopping", ...extra },
 });
 let controller;
 afterEach(() => { controller?.dispose(); vi.useRealTimers(); });
 
 describe("authoritative recording completion", () => {
+  it("allows Start after device release even when an older response still blocks on file recovery", () => {
+    const released = snapshot("attention", { start_blocked: true });
+    const stopping = snapshot("stopping");
+    const idle = { active: false };
+    expect(describeStartBlock([released], idle)).toBe("");
+    expect(describeStartBlock([], { active: true, ...describeStopProgress(released) })).toBe("");
+    expect(describeStopProgress(released)).toMatchObject({ phase: "attention", startBlocked: false });
+    expect(describeStartBlock([released, stopping], idle)).toContain("device release");
+    expect(describeStartBlock([released], { active: true, ...describeStopProgress(stopping) })).toContain("device release");
+    expect(describeStartBlock([snapshot("attention", { start_blocked: true, release_confirmed: undefined })], idle))
+      .toBe("A previous experiment is blocking Start. Review its recording completion.");
+    expect(describeStartBlock([snapshot("attention")], idle)).toBe("");
+  });
+
   it.each([...BUSY_STOP_PHASES, "attention", "ready"])("uses backend %s even after acquisition completes", (phase) => {
     expect(describeStopProgress(snapshot(phase)).phase).toBe(phase);
   });
@@ -45,6 +59,20 @@ describe("authoritative recording completion", () => {
     expect(describeStopProgress(snapshot("ready", {
       outputs_total: 0, outputs_ready: 0, components_total: 0, components_verified: 0,
     })).phase).toBe("ready");
+  });
+
+  it("validates the same finalized count that the dialog displays", () => {
+    expect(describeStopProgress(snapshot("ready", { components_finalized: 4, components_verified: undefined })))
+      .toMatchObject({ phase: "ready", componentsVerified: 4 });
+    expect(describeStopProgress(snapshot("ready", { components_finalized: 3, components_verified: 4 })))
+      .toMatchObject({ phase: "attention", componentsVerified: 3 });
+  });
+
+  it("lets a legacy ready response finish monitoring without an admission flag", () => {
+    expect(describeStopProgress(snapshot("ready", { start_blocked: undefined })))
+      .toMatchObject({ phase: "ready", startBlocked: false });
+    expect(describeStopProgress(snapshot("ready", { release_confirmed: false, start_blocked: undefined })))
+      .toMatchObject({ phase: "attention", startBlocked: null });
   });
 
   it("requires release proof even with explicit zero inventory", () => {
@@ -87,14 +115,14 @@ function setup(load, options = {}) {
   return { storage, saved };
 }
 
-it("polls through every phase and prevents dismissal while working", async () => {
+it("polls through the file phases and prevents dismissal while hardware is stopping", async () => {
   const load = vi.fn();
   for (const phase of [...BUSY_STOP_PHASES, "ready"]) load.mockResolvedValueOnce(snapshot(phase));
   const { saved } = setup(load);
   await controller.run(7, async () => ({}));
   for (const phase of BUSY_STOP_PHASES) {
     expect(controller.state.phase).toBe(phase);
-    controller.dismiss();
+    if (phase === "stopping") controller.dismiss();
     expect(controller.state.active).toBe(true);
     await vi.advanceTimersByTimeAsync(100);
   }
@@ -123,11 +151,11 @@ it("returns cleanly when closing a verified stop aborts its outstanding command"
     signal.addEventListener("abort", () => reject(new Error("Stop request aborted")));
   }));
   await vi.advanceTimersByTimeAsync(0);
-  expect(controller.state).toMatchObject({ phase: "ready", reviewingReady: false });
+  expect(controller.state).toMatchObject({ phase: "ready", reviewing: false });
   controller.dismiss();
   await expect(stop).resolves.toEqual({});
   controller.open(7, snapshot("ready").completion);
-  expect(controller.state).toMatchObject({ active: true, reviewingReady: true });
+  expect(controller.state).toMatchObject({ active: true, reviewing: true });
 });
 
 it("continues watching a busy phase after a Stop timeout without changing it to attention", async () => {
@@ -208,22 +236,95 @@ it("restores the saved session after reload and remains unconfirmed while offlin
   expect(controller.state).toMatchObject({ active: true, sessionId: "7", phase: "attention" });
 });
 
-it("restores catalog completion in a new tab with no saved session", async () => {
+it("keeps a released session with a recording issue out of automatic Stop monitoring", () => {
+  const released = snapshot("attention", { release_confirmed: true, start_blocked: true });
+  const load = vi.fn().mockResolvedValue(released);
+  setup(load);
+  controller.observe(7, released.completion);
+  expect(controller.state.active).toBe(false);
+  expect(load).not.toHaveBeenCalled();
+  expect(describeStartBlock([released], controller.state)).toBe("");
+  controller.open(7, released.completion);
+  expect(controller.state).toMatchObject({ active: true, reviewing: true, phase: "attention" });
+});
+
+it("checks a saved stop before showing the dialog and clears the marker for a released session", async () => {
+  let finish;
+  const load = vi.fn(() => new Promise(resolve => { finish = resolve; }));
+  const { storage } = setup(load);
+  storage.setItem("morelia.pending-stop", "7");
+  controller.restore();
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(controller.state.active).toBe(false);
+  finish(snapshot("attention", { release_confirmed: true, start_blocked: true }));
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(controller.state.active).toBe(false);
+  expect(storage.getItem("morelia.pending-stop")).toBeUndefined();
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+it("starts a new status read after remount and ignores the old read", async () => {
+  let finishOld;
+  const load = vi.fn()
+    .mockImplementationOnce(() => new Promise(resolve => { finishOld = resolve; }))
+    .mockResolvedValue(snapshot("stopping"));
+  const { storage } = setup(load);
+  storage.setItem("morelia.pending-stop", "7");
+  controller.restore();
+  controller.dispose();
+  controller.restore();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(controller.state).toMatchObject({ active: true, phase: "stopping", startBlocked: true });
+  finishOld(snapshot("ready"));
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.state).toMatchObject({ active: true, phase: "stopping", startBlocked: true });
+  expect(storage.getItem("morelia.pending-stop")).toBe("7");
+});
+
+it("closes a restored offline monitor when its next read confirms device release", async () => {
+  const load = vi.fn().mockRejectedValueOnce(new Error("offline"))
+    .mockResolvedValue(snapshot("attention", { release_confirmed: true, start_blocked: true }));
+  const { storage } = setup(load);
+  storage.setItem("morelia.pending-stop", "7");
+  controller.restore();
+  await vi.advanceTimersByTimeAsync(0);
+  expect(controller.state).toMatchObject({ active: true, phase: "attention" });
+  await vi.advanceTimersByTimeAsync(1000);
+  expect(load).toHaveBeenCalledTimes(2);
+  expect(controller.state.active).toBe(false);
+  expect(storage.getItem("morelia.pending-stop")).toBeUndefined();
+});
+
+it("leaves a new tab free during catalog recovery and allows explicit review", async () => {
   setup(vi.fn().mockResolvedValue(snapshot("merging")));
   controller.observe(7, snapshot("merging").completion);
+  expect(controller.state.active).toBe(false);
+  controller.open(7, snapshot("merging").completion);
   expect(controller.state).toMatchObject({ active: true, sessionId: "7", phase: "merging" });
+  controller.dismiss();
+  expect(controller.state.active).toBe(false);
 });
 
 it("lets the operator reopen completion after reviewing session diagnostics", async () => {
   const completion = snapshot("attention", { retryable: true }).completion;
   setup(vi.fn().mockResolvedValue({ completion }));
-  controller.observe(7, completion);
+  controller.open(7, completion);
   await vi.advanceTimersByTimeAsync(0);
   controller.dismiss();
   controller.observe(7, completion);
   expect(controller.state.active).toBe(false);
   controller.open(7, completion);
   expect(controller.state).toMatchObject({ active: true, retryable: true });
+});
+
+it("resumes monitoring when the backend revokes a previously confirmed release", () => {
+  setup(vi.fn().mockResolvedValue(snapshot("ready")));
+  controller.open(7, snapshot("ready").completion);
+  controller.dismiss();
+  const revoked = snapshot("attention", { start_blocked: true, release_confirmed: false }).completion;
+  controller.observe(7, revoked);
+  expect(controller.state).toMatchObject({ active: true, phase: "attention", startBlocked: true });
 });
 
 it("ignores an old status response after dismissal and monitoring another session", async () => {
@@ -233,7 +334,7 @@ it("ignores an old status response after dismissal and monitoring another sessio
   controller.observe(7);
   await vi.advanceTimersByTimeAsync(501);
   controller.dismiss();
-  controller.observe(8, snapshot("recovering").completion);
+  controller.open(8, snapshot("recovering").completion);
   finish(snapshot("ready"));
   await vi.advanceTimersByTimeAsync(0);
   expect(controller.state).toMatchObject({ sessionId: "8", phase: "recovering" });
@@ -241,12 +342,12 @@ it("ignores an old status response after dismissal and monitoring another sessio
 
 it("ignores late command rejection after dismissal and monitoring another session", async () => {
   let fail;
-  setup(vi.fn().mockResolvedValue(snapshot("attention")));
+  setup(vi.fn().mockResolvedValue(snapshot("attention", { start_blocked: true, release_confirmed: false })));
   const old = controller.run(7, () => new Promise((_, reject) => { fail = reject; }));
   const rejected = expect(old).rejects.toThrow("old request");
   await vi.advanceTimersByTimeAsync(0);
   controller.dismiss();
-  controller.observe(8, snapshot("recovering").completion);
+  controller.open(8, snapshot("recovering").completion);
   fail(new Error("old request"));
   await rejected;
   expect(controller.state.sessionId).toBe("8");

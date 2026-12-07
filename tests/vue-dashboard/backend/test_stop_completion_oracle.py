@@ -81,11 +81,14 @@ def finalize(tmp_path, row):
     return outcome
 
 
-def assert_blocked(session_id):
+def assert_recording_unready(session_id, *, start_blocked=False):
     state = session_completion.describe(session_id)
     assert state["phase"] != "ready", state
-    assert state["start_blocked"] is True, state
-    with pytest.raises(CommandInFlight):
+    assert state["start_blocked"] is start_blocked, state
+    if start_blocked:
+        with pytest.raises(CommandInFlight):
+            session_completion.require_start_allowed(session_id + 1)
+    else:
         session_completion.require_start_allowed(session_id + 1)
     db.session.rollback()
 
@@ -136,9 +139,9 @@ def test_ready_negative_controls(oracle_db, tmp_path, mutation):
     else:
         db.session.delete(row)
     db.session.commit()
-    assert_blocked(session.id)
+    assert_recording_unready(session.id, start_blocked=mutation == "release")
     snapshot = session_status.detail(session.id)
-    assert snapshot["completion"]["start_blocked"] is True
+    assert snapshot["completion"]["start_blocked"] is (mutation == "release")
     if mutation != "row":
         assert len(snapshot["sinks"]) == 1
         assert snapshot["sinks"][0]["output"]["verified"] is False
@@ -154,7 +157,7 @@ def test_absent_required_sink_remains_in_inventory(oracle_db, tmp_path):
     state = session_completion.describe(session.id)
     assert state["outputs_total"] == 2
     assert state["outputs_ready"] == 1
-    assert_blocked(session.id)
+    assert_recording_unready(session.id)
 
 
 def test_stop_expected_sink_cannot_disappear_before_release(oracle_db, tmp_path):
@@ -166,7 +169,7 @@ def test_stop_expected_sink_cannot_disappear_before_release(oracle_db, tmp_path)
     finalize(tmp_path, rows[0])
     state = session_completion.describe(session.id)
     assert state["outputs_total"] == 2, state
-    assert_blocked(session.id)
+    assert_recording_unready(session.id)
 
 
 def test_retry_and_repeated_release_preserve_original_inventory(oracle_db, tmp_path):
@@ -182,7 +185,7 @@ def test_retry_and_repeated_release_preserve_original_inventory(oracle_db, tmp_p
     first = session_completion.retry(session.id)
     second = session_completion.retry(session.id)
     assert first["id"] == second["id"] == record.completion_id
-    assert first["start_blocked"] and second["start_blocked"]
+    assert not first["start_blocked"] and not second["start_blocked"]
     release(session, operation)
     assert record.recording_inventory == inventory
     assert row.path == str(tmp_path / "original-0.csv")
@@ -192,9 +195,8 @@ def test_retry_and_repeated_release_preserve_original_inventory(oracle_db, tmp_p
 
 
 @pytest.mark.parametrize("force", [False, True])
-def test_new_service_context_and_force_start_cannot_bypass_pending(oracle_db, tmp_path, force):
-    session, operation, _ = make_run(tmp_path)
-    release(session, operation)
+def test_new_service_context_and_force_start_cannot_bypass_unconfirmed_release(oracle_db, tmp_path, force):
+    make_run(tmp_path)
     new_run = Session(name="Next disposable run", device_flows=[{"device_id": "new-device", "sinks": []}])
     db.session.add(new_run)
     db.session.commit()
@@ -228,7 +230,7 @@ def test_stale_finalizer_cannot_publish(oracle_db, tmp_path):
             publish=lambda: target.write_bytes(b"must not exist"), canonical_path=str(target),
             verification_sha256="0" * 64)
     assert not target.exists()
-    assert_blocked(session.id)
+    assert_recording_unready(session.id)
 
 
 def test_one_ready_output_does_not_hide_other_required_output(oracle_db, tmp_path):
@@ -236,7 +238,7 @@ def test_one_ready_output_does_not_hide_other_required_output(oracle_db, tmp_pat
     release(session, operation)
     finalize(tmp_path, rows[0])
     assert session_completion.describe(session.id)["outputs_ready"] == 1
-    assert_blocked(session.id)
+    assert_recording_unready(session.id)
     finalize(tmp_path, rows[1])
     assert session_completion.describe(session.id)["phase"] == "ready"
 
@@ -249,7 +251,7 @@ def test_unreleased_output_cannot_be_claimed(oracle_db, tmp_path):
     claim = OutputFilesRepository().claim(rows[0].logical_sink_id, worker_id="oracle-worker",
                                          lease_ttl_seconds=10)
     assert claim is None
-    assert_blocked(session.id)
+    assert_recording_unready(session.id, start_blocked=True)
 
 
 def test_retry_restores_missing_canonical_file_from_retained_original(oracle_db, tmp_path):
@@ -259,7 +261,7 @@ def test_retry_restores_missing_canonical_file_from_retained_original(oracle_db,
     finalize(tmp_path, row)
     original = Path(row.path).read_bytes()
     Path(row.canonical_path).unlink()
-    assert_blocked(session.id)
+    assert_recording_unready(session.id)
     session_completion.retry(session.id)
     finalize(tmp_path, row)
     assert session_completion.describe(session.id)["phase"] == "ready"
@@ -289,7 +291,7 @@ def test_inventory_mutation_between_claim_and_publish_rejects_publication(oracle
             publish=lambda: target.write_bytes(b"must not exist"), canonical_path=str(target),
             verification_sha256="0" * 64)
     assert not target.exists()
-    assert_blocked(session.id)
+    assert_recording_unready(session.id)
 
 
 @pytest.mark.parametrize("mutation", ["component", "continuation", "release"])
@@ -333,7 +335,7 @@ def test_external_connection_mutation_cannot_hide_in_cached_orm_state(oracle_db,
             publish=lambda: target.write_bytes(b"must not exist"), canonical_path=str(target),
             verification_sha256="0" * 64)
     assert not target.exists()
-    assert_blocked(session.id)
+    assert_recording_unready(session.id, start_blocked=mutation == "release")
 
 
 def test_migration_preserves_existing_output_and_adds_completion_schema(tmp_path):

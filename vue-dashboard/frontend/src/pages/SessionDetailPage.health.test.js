@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from "vitest";
-import { createRenderer, nextTick, ssrContextKey } from "vue";
+import { createRenderer, createSSRApp, nextTick, ssrContextKey } from "vue";
+import { renderToString } from "@vue/server-renderer";
 import SessionDetailPage from "./SessionDetailPage.vue";
 import { deriveFlowStatus } from "../session-flow-status";
 
@@ -48,6 +49,21 @@ async function mount(snapshot, props = {}) {
   await nextTick();
   return vm.$.setupState;
 }
+
+it("uses the current file check for a previously merged recovery output", async () => {
+  const snapshot = reportedSession();
+  snapshot.sinks = [{
+    sink_id: "pvfs", output: {
+      component_count: 2, artifact_state: "merged", finalization_phase: "attention",
+      canonical_path: null, files: [], verified: false,
+    },
+  }];
+  const page = await mount(snapshot);
+  page.activeTab = "recovery";
+  const html = await renderToString(createSSRApp({ ...SessionDetailPage, setup: () => page }, { sessionId: "63" }));
+  expect(html).toContain("Finalization needs attention");
+  expect(html).not.toContain("Verified and ready");
+});
 
 it("keeps the reported session 63 green when only the poller health is absent", async () => {
   const page = await mount(reportedSession());

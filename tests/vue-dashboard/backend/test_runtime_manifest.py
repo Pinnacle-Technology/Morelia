@@ -352,9 +352,15 @@ def test_stop_resolution_does_not_probe_disconnected_hardware(app, monkeypatch):
     with app.app_context():
         template = device_templates.create("stopped-pod", _DEVICE_CONTENT).file_path
     session_id = _build_session(app, template)
+
     def forbidden():
         raise AssertionError("stop must not enumerate hardware")
+
+    def unavailable_directory(_path):
+        pytest.fail("Stop attempted to prepare the output directory")
+
     monkeypatch.setattr("serial.tools.list_ports.comports", forbidden)
+    monkeypatch.setattr(manifests.sink_paths, "ensure_sink_parent", unavailable_directory)
     with app.app_context():
         manifests.resolve(session_id, validate_sink_locations=False)
 

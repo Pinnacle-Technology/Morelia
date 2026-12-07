@@ -16,6 +16,25 @@ const steps = computed(() => props.progress.combineSelected || props.progress.ph
   : ["Stop", "Prepare", "Check", "Ready"]);
 const stepIndex = computed(() => ({ stopping: 0, recovering: 1, merging: 2,
   verifying: steps.value.indexOf("Check"), ready: steps.value.length, attention: -1 })[props.progress.phase]);
+
+function issueLines(issues) {
+  const groups = new Map();
+  for (const issue of issues) {
+    const message = issue.message || issue.code || issue;
+    if (!groups.has(message)) groups.set(message, new Set());
+    const label = issue.device_label || issue.device_id;
+    if (label) groups.get(message).add(label);
+    else if (Object.hasOwn(issue, "device_id")) groups.get(message).add("unidentified");
+  }
+  return Array.from(groups, ([message, devices]) => {
+    if (!devices.size) return message;
+    const names = [...devices].sort((a, b) => a.localeCompare(b, undefined, { numeric: true }));
+    return `${message} (${names.length === 1 ? "device" : "devices"} ${names.join(", ")})`;
+  });
+}
+
+const blockerLines = computed(() => issueLines(props.progress.blockers));
+const warningLines = computed(() => issueLines(props.progress.warnings));
 onMounted(() => dialog.value.showModal());
 onBeforeUnmount(() => dialog.value?.close());
 </script>
@@ -36,11 +55,11 @@ onBeforeUnmount(() => dialog.value?.close());
       </template>
       <p v-else-if="busy" class="stop-progress__count">Recording inventory is still being confirmed.</p>
       <p v-if="progress.validationScope === 'catalog'" class="stop-progress__hint">PVFS catalog attachment is checked. Samples are not individually audited.</p>
-      <ul v-if="progress.blockers.length" class="stop-progress__issues" aria-label="Completion blockers">
-        <li v-for="(blocker, index) in progress.blockers" :key="index">{{ blocker.message || blocker.code }}</li>
+      <ul v-if="blockerLines.length" class="stop-progress__issues" aria-label="Completion blockers">
+        <li v-for="line in blockerLines" :key="line">{{ line }}</li>
       </ul>
-      <ul v-if="progress.warnings.length" class="stop-progress__issues" aria-label="Recording warnings">
-        <li v-for="(warning, index) in progress.warnings" :key="index">{{ warning.message || warning.code }}</li>
+      <ul v-if="warningLines.length" class="stop-progress__issues" aria-label="Recording warnings">
+        <li v-for="line in warningLines" :key="line">{{ line }}</li>
       </ul>
     </div>
     <ol v-if="progress.phase !== 'attention'" class="stop-progress__steps" aria-label="Shutdown progress">
@@ -49,9 +68,9 @@ onBeforeUnmount(() => dialog.value?.close());
       </li>
     </ol>
     <p v-if="busy" class="stop-progress__hint">Work continues on the server if you close this browser. Reopen the app to check progress.</p>
-    <footer v-else-if="progress.phase === 'attention' || progress.reviewingReady">
-      <BaseButton v-if="progress.phase === 'ready'" @click="$emit('done')">Close</BaseButton>
-      <template v-else>
+    <footer v-if="progress.phase === 'attention' || progress.reviewing">
+      <BaseButton v-if="progress.reviewing && progress.startBlocked === false" @click="$emit('done')">Close</BaseButton>
+      <template v-if="progress.phase === 'attention'">
         <BaseButton variant="secondary" @click="$emit('review')">View session</BaseButton>
         <BaseButton variant="secondary" @click="$emit('check')">Check again</BaseButton>
         <BaseButton v-if="progress.retryable" :disabled="progress.retryPending" @click="$emit('retry-recovery')">{{ progress.retryPending ? 'Requesting recovery…' : 'Retry recovery' }}</BaseButton>

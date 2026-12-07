@@ -958,15 +958,21 @@ function sinkIsPlot(sink) {
   );
 }
 
-function artifactLabel(state) {
+function artifactLabel(output) {
   return {
+    ready: "Verified and ready",
+    attention: "Finalization needs attention",
+    queued: "Waiting to finalize",
+    recovering: "Preparing recordings",
+    verifying: "Checking output",
+    retry_wait: "Finalization will retry",
     merge_pending: "Waiting to finalize",
     merging: "Building verified output",
     merged: "Verified and ready",
     merge_failed: "Finalization will retry",
     merge_blocked: "Finalization needs attention",
     not_required: "No merge required",
-  }[state] ?? "Finalization state unavailable";
+  }[output.finalization_phase ?? output.artifact_state] ?? "Finalization state unavailable";
 }
 
 function formatCount(value) {
@@ -1372,7 +1378,7 @@ const tabTones = computed(() => ({
             </div>
             <StatusBadge
               v-if="recoveryOutputs.length === 1"
-              :value="artifactLabel(recoveryOutputs[0].artifact_state)"
+              :value="artifactLabel(recoveryOutputs[0])"
             />
           </header>
           <div class="recovery-card__body recovery-story__body">
@@ -1389,7 +1395,7 @@ const tabTones = computed(() => ({
                 <div class="recovery-output__summary">
                   <div>
                     <strong>{{ output.sinkId }}</strong>
-                    <span>{{ artifactLabel(output.artifact_state) }}</span>
+                    <span>{{ artifactLabel(output) }}</span>
                   </div>
                   <dl class="recovery-output__metrics">
                     <div><dt>Recoveries</dt><dd>{{ formatCount(output.recovery_count) }}</dd></div>
@@ -1411,7 +1417,7 @@ const tabTones = computed(() => ({
                   </small>
                 </div>
                 <div v-else class="detail-alert">
-                  No canonical merged file has been published. The retained components remain available.
+                  No verified output is available.
                 </div>
                 <details class="recovery-components">
                   <summary>Retained recovery components ({{ output.component_count }})</summary>

@@ -404,7 +404,15 @@ def test_manual_expiry_race_and_repeated_terminal_replay(stack, offset):
         responses = [future.result(timeout=30) for future in futures]
     (directory / "concurrent-stop-responses.json").write_text(json.dumps(responses, indent=2))
     assert all(code == 202 for code, body in responses), responses
-    final = wait_for(lambda: (body if (body := request(base, path)[1]).get("status") == "completed" else None), 25)
+
+    def completed_recording():
+        session = request(base, path)[1]
+        completion = session.get("completion") or {}
+        if session.get("status") == "completed" and completion.get("phase") == "ready":
+            return session
+        return None
+
+    final = wait_for(completed_recording, 45)
     before = request(base, path + "/status")[1]
     stop_ops = [op for op in before["operations"] if (op.get("details") or {}).get("stop_reason")]
     assert len(stop_ops) == 1, stop_ops

@@ -93,23 +93,35 @@ def _issue(code: str, message: str, **identity) -> dict:
     return {"code": code, "message": message, **identity}
 
 
+def released_sessions():
+    """Select sessions with accepted device teardown evidence, independent of file state."""
+    launched = db.select(RuntimeOwnership.id).where(
+        RuntimeOwnership.session_id == Session.id,
+        db.or_(
+            db.func.json_type(RuntimeOwnership.details, "$.host_launch_failed").is_distinct_from("true"),
+            RuntimeOwnership.pid.is_not(None),
+            RuntimeOwnership.watchdog_id != "",
+            RuntimeOwnership.watchdog_pid.is_not(None),
+            RuntimeOwnership.state.not_in((RuntimeOwnershipState.STARTING, RuntimeOwnershipState.STOPPED)),
+        ),
+    ).correlate(Session).exists()
+    return db.select(Session.id).select_from(Session).join(
+        Operation, Operation.operation_id == Session.completion_operation_id,
+    ).where(
+        Session.recording_released_at.is_not(None),
+        Operation.command == "stop",
+        Operation.session_id == Session.id,
+        db.or_(db.func.coalesce(Session.dataflow_id, "") == "", Operation.dataflow_id == Session.dataflow_id),
+        db.func.json_type(Operation.details, "$.teardown_confirmed") == "true",
+        db.or_(db.func.json_type(Operation.details, "$.non_launch_confirmed").is_distinct_from("true"), ~launched),
+    )
+
+
 def _accepted_release_operation(session: Session) -> Operation | None:
-    if session.recording_released_at is None or not session.completion_operation_id:
-        return None
-    operation = db.session.scalar(
-        db.select(Operation)
-        .where(Operation.operation_id == session.completion_operation_id)
+    return db.session.scalar(
+        released_sessions().where(Session.id == session.id).with_only_columns(Operation)
         .execution_options(populate_existing=True)
     )
-    if (
-        operation is None
-        or operation.command != "stop"
-        or operation.session_id != session.id
-        or (session.dataflow_id and operation.dataflow_id != session.dataflow_id)
-        or (operation.details or {}).get("teardown_confirmed") is not True
-    ):
-        return None
-    return operation
 
 
 def _inventory_problem(session: Session, operation: Operation) -> str | None:
@@ -124,20 +136,7 @@ def _inventory_problem(session: Session, operation: Operation) -> str | None:
         )
     )
     if (operation.details or {}).get("non_launch_confirmed") is True:
-        owners = db.session.scalars(
-            db.select(RuntimeOwnership)
-            .where(RuntimeOwnership.session_id == session.id)
-            .execution_options(populate_existing=True)
-        ).all()
-        launched = any(
-            (owner.details or {}).get("host_launch_failed") is not True
-            or owner.pid is not None
-            or owner.watchdog_id
-            or owner.watchdog_pid is not None
-            or owner.state not in {RuntimeOwnershipState.STARTING, RuntimeOwnershipState.STOPPED}
-            for owner in owners
-        )
-        if actual or inventory or launched:
+        if actual or inventory:
             return "Non-launch evidence conflicts with recorded outputs or runtime ownership"
         return None
     represented = {
@@ -708,27 +707,28 @@ def describe_session(record: Session) -> dict | None:
         "blockers": blockers,
         "outputs": outputs,
         "retryable": any(out["retryable"] for out in outputs),
-        "start_blocked": phase != "ready",
+        "start_blocked": not release_confirmed,
     }
 
 
 def require_start_allowed(session_id: int) -> None:
-    """Reject new acquisition while any enrolled Stop workflow remains unfinished."""
+    """Reserve Start once every enrolled Stop has confirmed hardware release."""
     lock_admission()
-    for previous_id in db.session.scalars(
-        db.select(Session.id).where(Session.completion_id.is_not(None))
-    ):
-        completion = describe(previous_id)
-        if completion and completion["start_blocked"]:
-            raise CommandInFlight(
-                session_id,
-                code="recording_finalization_pending",
-                details={
-                    "blocking_session_id": previous_id,
-                    "completion_id": completion["id"],
-                    "phase": completion["phase"],
-                },
-            )
+    pending = db.session.execute(
+        db.select(Session.id, Session.completion_id, Session.recording_released_at)
+        .where(Session.completion_id.is_not(None), Session.id.not_in(released_sessions()))
+        .limit(1)
+    ).first()
+    if pending:
+        raise CommandInFlight(
+            session_id,
+            code="recording_finalization_pending",
+            details={
+                "blocking_session_id": pending.id,
+                "completion_id": pending.completion_id,
+                "phase": "stopping" if pending.recording_released_at is None else "attention",
+            },
+        )
 
 
 def retry(session_id: int) -> dict:

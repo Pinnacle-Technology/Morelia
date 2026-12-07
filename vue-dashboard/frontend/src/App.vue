@@ -13,7 +13,7 @@ import SessionDetailPage from "./pages/SessionDetailPage.vue";
 import SessionsPage from "./pages/SessionsPage.vue";
 import StartRunDialog from "./components/StartRunDialog.vue";
 import StopProgressDialog from "./components/StopProgressDialog.vue";
-import { shouldObserveCompletion, stopProgress } from "./stop-progress";
+import { describeStartBlock, shouldObserveCompletion, stopProgress } from "./stop-progress";
 import SystemHealthPage from "./pages/SystemHealthPage.vue";
 import TemplatesPage from "./pages/TemplatesPage.vue";
 import { parseHash, toHash } from "./navigation-utils";
@@ -54,15 +54,11 @@ const selectedSession = computed(() =>
 );
 
 watch(sessionCatalog, (sessions) => {
-  const stopping = sessions.find(shouldObserveCompletion);
+  const stopping = sessions.find((session) => !session.releaseConfirmed
+    && session.completion?.start_blocked !== false && shouldObserveCompletion(session));
   if (stopping) stopProgress.observe(stopping.id, stopping.completion);
 });
-const startBlockedReason = computed(() => {
-  const blocked = sessionCatalog.value.find((session) => session.completion?.start_blocked === true);
-  return blocked || (stopProgress.state.active && stopProgress.state.startBlocked === true)
-    ? "Finish recording recovery and verification for the previous experiment before starting another run."
-    : "";
-});
+const startBlockedReason = computed(() => describeStartBlock(sessionCatalog.value, stopProgress.state));
 
 function changeTab(tab) {
   activeTab.value = tab;
@@ -153,9 +149,9 @@ function reviewStopProgress() {
   openSession(id);
 }
 
-watch(() => stopProgress.state.active && stopProgress.state.phase === "ready" && !stopProgress.state.reviewingReady, (finished) => {
+watch(() => stopProgress.state.active && !stopProgress.state.reviewing && stopProgress.state.startBlocked === false, (finished) => {
   if (finished) {
-    reviewStopProgress();
+    stopProgress.dismiss();
     refreshSessionCatalog({ silent: true });
   }
 });
