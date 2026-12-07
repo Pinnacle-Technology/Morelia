@@ -166,6 +166,24 @@ def test_real_process_duration_and_sample_bounds(stack, mode):
 def utc(value):
     return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp()
 
+def owned_process(directory, daemon, field):
+    with sqlite3.connect(directory / "stack.sqlite3") as connection:
+        host_pid, watchdog_pid = connection.execute(
+            "SELECT pid, watchdog_pid FROM runtime_ownerships ORDER BY id DESC LIMIT 1"
+        ).fetchone()
+    pid = {"pid": host_pid, "watchdog_pid": watchdog_pid}[field]
+    return next(p for p in psutil.Process(daemon.pid).children(recursive=True) if p.pid == pid)
+
+
+def kill_daemon(process):
+    if sys.platform == "win32":
+        for child in psutil.Process(process.pid).children():
+            if str(HARNESS / "daemon.py") in child.cmdline():
+                child.kill()
+    process.kill()
+    process.wait(timeout=10)
+
+
 def lifecycle(directory):
     events = []
     for path in (directory / "outboxes").glob("*.sqlite3"):
@@ -265,10 +283,7 @@ def test_real_watchdog_replacement_preserves_deadline_and_reaps_old_workers(stac
     path = f'/api/v1/sessions/{session["id"]}'
     started = wait_for(lambda: request(base, path)[1].get("started_at"), 20)
     wait_for(lambda: time.time() >= utc(started) + 8, 15)
-    watchdogs = [child for child in psutil.Process(process.pid).children(recursive=True) if "app.watchdog_process" in child.cmdline()]
-    watchdogs = [child for child in watchdogs if not any(other.ppid() == child.pid for other in watchdogs)]
-    assert len(watchdogs) == 1
-    original = watchdogs[0]
+    original = owned_process(directory, process, "watchdog_pid")
     descendants = original.children(recursive=True)
     process._harness_orphans = descendants
     (directory / "killed-watchdog.json").write_text(json.dumps({"pid": original.pid, "children": [child.pid for child in descendants], "started_at": started, "killed_utc": time.time()}))
@@ -296,14 +311,8 @@ def test_real_watchdog_expires_without_control_plane_and_reconciles(stack, drop_
     children = psutil.Process(process.pid).children(recursive=True)
     process._harness_orphans = children
     if drop_host:
-        hosts = [child for child in children if "app.runtime_host" in child.cmdline()]
-        hosts = [child for child in hosts if not any(other.ppid() == child.pid for other in hosts)]
-        assert len(hosts) == 1
-        hosts[0].kill()
-    daemons = [child for child in children if str(HARNESS / "daemon.py") in child.cmdline()]
-    for daemon in daemons:
-        daemon.kill()
-    process.wait(timeout=10)
+        owned_process(directory, process, "pid").kill()
+    kill_daemon(process)
     wait_for(lambda: any(kind == "runtime.stop_finished" for kind, payload in lifecycle(directory)), duration + 20)
     local_stops = [payload for kind, payload in lifecycle(directory) if kind == "runtime.stop_requested"]
     assert len(local_stops) == 1 and local_stops[0]["stop_reason"] == "duration_ended"
@@ -334,10 +343,7 @@ def test_real_host_never_respawns_after_established_deadline(stack):
     assert code == 202, session
     path = f'/api/v1/sessions/{session["id"]}'
     started = wait_for(lambda: request(base, path)[1].get("started_at"), 20)
-    watchdogs = [child for child in psutil.Process(process.pid).children(recursive=True) if "app.watchdog_process" in child.cmdline()]
-    watchdogs = [child for child in watchdogs if not any(other.ppid() == child.pid for other in watchdogs)]
-    assert len(watchdogs) == 1
-    original = watchdogs[0]
+    original = owned_process(directory, process, "watchdog_pid")
     process._harness_orphans = original.children(recursive=True)
     original.suspend()
     wait_for(lambda: time.time() > utc(started) + duration + .5, duration + 2)
@@ -487,16 +493,10 @@ def test_real_host_crash_adopts_surviving_watchdog_without_timer_reset(stack):
     before = request(base, path + "/status")[1]
     children = psutil.Process(process.pid).children(recursive=True)
     process._harness_orphans = children
-    hosts = [child for child in children if "app.runtime_host" in child.cmdline()]
-    hosts = [child for child in hosts if not any(other.ppid() == child.pid for other in hosts)]
-    assert len(hosts) == 1
-    hosts[0].kill()
+    owned_process(directory, process, "pid").kill()
     # Existing recovery is startup reconciliation: restart the daemon while the
     # original watchdog is alive, exercising native authenticated adoption.
-    daemons = [child for child in children if str(HARNESS / "daemon.py") in child.cmdline()]
-    for daemon in daemons:
-        daemon.kill()
-    process.wait(timeout=10)
+    kill_daemon(process)
     env = {**process._harness_env, "STARTUP_RECONCILIATION_ENABLED": "1"}
     log = (directory / "restarted-daemon.log").open("w")
     restored = subprocess.Popen([sys.executable, str(HARNESS / "daemon.py")], cwd=ROOT, env=env, stdout=log, stderr=subprocess.STDOUT)

@@ -24,7 +24,7 @@ from app.config import get_config
 from app.domain.enums import CommsStatus, WatchdogProcessState
 from app.runtime_child.driver import ReportCallback, RuntimePhase, RuntimeReport
 from app.runtime_host.manifest import Manifest
-from app.runtime_host.process_exit import wait_for_process_exit
+from app.runtime_host.process_exit import release_posix_session, wait_for_process_exit
 from app.watchdog_process.control import WatchdogControlClient, WatchdogControlError
 from app.watchdog_process.outbox import default_outbox_path
 
@@ -151,6 +151,7 @@ class WatchdogProcessDriver:
         self._phase = RuntimePhase.IDLE
         self._sequence = 0
         self._proc: subprocess.Popen | None = None
+        self._posix_session: int | None = None
         self._log_path: str | None = None
         self._watchdog_id: str | None = None
         self._watchdog_pid: int | None = None
@@ -472,6 +473,7 @@ class WatchdogProcessDriver:
         unchanged and gets a fresh watchdog_id + token
         """
         stale_watchdog_id = self._watchdog_id
+        self._release_posix_workers()
         self._read_lifecycle_evidence()
         self._predecessor_watchdogs.append({
             "watchdog_id": stale_watchdog_id, "runtime_id": self._runtime_id,
@@ -608,6 +610,10 @@ class WatchdogProcessDriver:
         self._stop_intent = evidence.get("stop_intent")
         self._stop_result = evidence.get("stop_result")
         self._watchdog_pid = pid
+        if os.name == "posix":
+            with suppress(ProcessLookupError):
+                if os.getsid(pid) == pid:
+                    self._posix_session = pid
         self._watchdog_control_token = self._control_token
         self._watchdog_control_port = control_port
         self._watchdog_state = WatchdogProcessState.ADOPTED
@@ -637,10 +643,6 @@ class WatchdogProcessDriver:
         outbox_path = str(default_outbox_path(self._outbox_dir or get_config().WATCHDOG_OUTBOX_DIR, watchdog_id))
         if self._before_spawn is not None:
             self._before_spawn(watchdog_id, outbox_path)
-        self._watchdog_id = watchdog_id
-        self._watchdog_outbox_path = outbox_path
-        self._watchdog_control_token = token
-        self._watchdog_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
 
         args = [
             sys.executable, "-m", "app.watchdog_process",
@@ -660,36 +662,36 @@ class WatchdogProcessDriver:
             args += ["--hardware-lock-dir", self._hardware_lock_dir]
         args += ["--control-token", token]
 
-        # stderr MUST land somewhere a human can read it — see the identical
-        # rationale in HostSupervisor.spawn().
-        log_fd, log_path = tempfile.mkstemp(suffix=".log", prefix="ged-watchdog-")
-        log_handle = os.fdopen(log_fd, "w", encoding="utf-8")
-
         popen_kwargs: dict[str, object] = {}
         if sys.platform == "win32":
             popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
         else:
             popen_kwargs["start_new_session"] = True
 
-        proc = self._popen(
-            args,
-            stdout=subprocess.PIPE,
-            stderr=log_handle,
-            text=True,
-            **popen_kwargs,
-        )
-        log_handle.close()  # child holds its own fd; this process doesn't write to it
-        self._proc = proc
-        self._watchdog_pid = proc.pid
+        log_fd, log_path = tempfile.mkstemp(suffix=".log", prefix="ged-watchdog-")
+        with os.fdopen(log_fd, "w", encoding="utf-8") as log_handle:
+            proc = self._popen(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=log_handle,
+                text=True,
+                **popen_kwargs,
+            )
+            self._proc = proc
+            self._watchdog_pid = proc.pid
+            self._watchdog_id = watchdog_id
+            self._watchdog_outbox_path = outbox_path
+            self._watchdog_control_token = token
+            self._watchdog_token_hash = hashlib.sha256(token.encode("utf-8")).hexdigest()
+        if os.name == "posix" and self._popen is subprocess.Popen:
+            self._posix_session = proc.pid
         self._watchdog_state = WatchdogProcessState.STARTING
         if self._before_spawn is not None:
             try:
                 self._before_spawn(watchdog_id, outbox_path, pid=proc.pid,
                     token_hash=self._watchdog_token_hash)
             except Exception:
-                proc.terminate()
-                with suppress(Exception):
-                    proc.wait(timeout=get_config().WATCHDOG_PROCESS_REAP_TIMEOUT_SECONDS)
+                self._abort_watchdog_spawn(proc)
                 raise
 
         ready = False
@@ -735,9 +737,7 @@ class WatchdogProcessDriver:
             )
 
         if not ready:
-            proc.terminate()
-            with suppress(Exception):
-                proc.wait(timeout=get_config().WATCHDOG_PROCESS_REAP_TIMEOUT_SECONDS)
+            self._abort_watchdog_spawn(proc)
             if startup_error is not None:
                 raise startup_error
             raise RuntimeError(
@@ -751,9 +751,7 @@ class WatchdogProcessDriver:
             try:
                 evidence = client.probe()
             except WatchdogControlError as exc:
-                proc.terminate()
-                with suppress(Exception):
-                    proc.wait(timeout=get_config().WATCHDOG_PROCESS_REAP_TIMEOUT_SECONDS)
+                self._abort_watchdog_spawn(proc)
                 raise RuntimeError(
                     "watchdog authenticated post-spawn probe failed "
                     f"(child log: {log_path})"
@@ -770,9 +768,7 @@ class WatchdogProcessDriver:
                 or isinstance(probed_pid, bool)
                 or probed_pid <= 0
             ):
-                proc.terminate()
-                with suppress(Exception):
-                    proc.wait(timeout=get_config().WATCHDOG_PROCESS_REAP_TIMEOUT_SECONDS)
+                self._abort_watchdog_spawn(proc)
                 raise RuntimeError(
                     "watchdog authenticated post-spawn identity mismatch "
                     f"(child log: {log_path})"
@@ -898,9 +894,31 @@ class WatchdogProcessDriver:
                 with suppress(Exception):
                     self._proc.kill()
             self._proc = None
+        self._release_posix_workers()
         if self._watchdog_id is not None:
             self._read_lifecycle_evidence()
             self._watchdog_state = WatchdogProcessState.STOPPED
+
+    def _release_posix_workers(self) -> None:
+        if self._posix_session is not None:
+            release_posix_session(self._posix_session)
+            self._posix_session = None
+
+    def _abort_watchdog_spawn(self, proc) -> None:
+        proc.terminate()
+        timeout = get_config().WATCHDOG_PROCESS_REAP_TIMEOUT_SECONDS
+        if os.name != "posix":
+            with suppress(Exception):
+                proc.wait(timeout=timeout)
+            return
+        try:
+            proc.wait(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(timeout=timeout)
+        self._release_posix_workers()
+        self._proc = None
+        self._watchdog_pid = None
 
     # -- reports ---------------------------------------------------------------
 

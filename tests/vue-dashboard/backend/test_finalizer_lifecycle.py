@@ -65,6 +65,58 @@ def _assert_exited(launch):
     assert all(probe_process(pid).state == ProcessState.DEAD for pid in pids.values()), pids
 
 
+@pytest.mark.skipif(os.name != "posix", reason="POSIX process groups")
+@pytest.mark.parametrize("crash", [False, True])
+def test_posix_driver_releases_attempt_and_descendant(tmp_path, crash):
+    script = tmp_path / "coordinator.py"
+    script.write_text("""
+import json, os, subprocess, sys, time
+from pathlib import Path
+from app.finalizer_process.attempt import start_attempt
+from app.services.output_finalization import MergeRequest
+
+def hang(request):
+    child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])
+    Path(request.base_path).write_text(json.dumps([os.getpid(), child.pid]))
+    time.sleep(120)
+
+if __name__ == '__main__':
+    record = Path(sys.argv[1])
+    request = MergeRequest('logical', 'attempt', 1, 'csv', str(record), str(record.parent), ())
+    attempt = start_attempt(hang, request, timeout=60, heartbeat_interval=1,
+                            heartbeat=lambda: None, progress=lambda *_: None)
+    while not record.exists():
+        time.sleep(.01)
+    print('READY', flush=True)
+    time.sleep(120)
+""")
+    records = []
+
+    def spawn(args, **kwargs):
+        record = tmp_path / f"generation-{len(records)}"
+        records.append(record)
+        return subprocess.Popen([sys.executable, str(script), str(record)], **kwargs)
+
+    driver = FinalizerProcessDriver(popen=spawn, start_monitor=False)
+    try:
+        driver.start()
+        if crash:
+            driver.process.kill()
+            driver.process.wait(timeout=5)
+            deadline = time.monotonic() + 5
+            pids = json.loads(records[0].read_text())
+            while any(probe_process(pid).state != ProcessState.DEAD for pid in pids):
+                assert time.monotonic() < deadline, pids
+                time.sleep(.02)
+            assert driver.check_and_restart()
+        driver.stop()
+        for record in records:
+            assert all(probe_process(pid).state == ProcessState.DEAD
+                       for pid in json.loads(record.read_text()))
+    finally:
+        driver.stop()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows launcher and Job Object boundary")
 def test_stop_releases_native_worker_and_descendants(tmp_path):
     driver, launches = _driver(tmp_path, ["ready"])

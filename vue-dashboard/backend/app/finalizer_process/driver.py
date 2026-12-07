@@ -17,6 +17,8 @@ from uuid import uuid4
 
 import structlog
 
+from app.runtime_host.process_exit import release_posix_session
+
 _log = structlog.get_logger(__name__)
 
 
@@ -37,8 +39,16 @@ def install_finalizer_guard(
             manifest_hash=worker_id,
         )
     )
-    if parent_pid is not None and sys.platform == "win32":
-        _exit_when_parent_exits(parent_pid)
+    if parent_pid is not None:
+        if sys.platform == "win32":
+            _exit_when_parent_exits(parent_pid)
+        else:
+            def watch_parent():
+                while os.getppid() == parent_pid:
+                    time.sleep(.1)
+                os.kill(os.getpid(), signal.SIGTERM)
+
+            threading.Thread(target=watch_parent, name="finalizer-parent", daemon=True).start()
     return guard
 
 
@@ -223,6 +233,8 @@ class FinalizerProcessDriver:
             process.wait(timeout=2)
         if process.poll() is None:
             raise RuntimeError("output finalizer launcher did not exit")
+        if sys.platform != "win32":
+            release_posix_session(process.pid)
         if process.stdout is not None:
             process.stdout.close()
         if self._marker is not None:

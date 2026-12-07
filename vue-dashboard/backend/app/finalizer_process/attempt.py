@@ -9,6 +9,7 @@ import multiprocessing as mp
 import os
 import signal
 import sys
+import threading
 import time
 from contextlib import suppress
 from pathlib import Path
@@ -140,7 +141,14 @@ def _worker(connection, merger, request, marker):
                 manifest_hash=str(request.fence_token),
             )
         else:
-            os.setsid()
+            os.setpgid(0, 0)
+            parent = mp.parent_process()
+
+            def stop_on_coordinator_exit():
+                parent.join()
+                os.killpg(os.getpid(), signal.SIGKILL)
+
+            threading.Thread(target=stop_on_coordinator_exit, daemon=True).start()
         connection.send(("ready",))
         _progress_connection = connection
         result = merger(request)
@@ -270,6 +278,13 @@ class RunningAttempt:
                 self.process.kill()
             self._killed = True
         released = not alive
+        if released and sys.platform != "win32":
+            try:
+                os.killpg(self.process.pid, 0)
+            except ProcessLookupError:
+                pass
+            else:
+                released = False
         marker_path = Path(self._marker + ".containment.json")
         if released and sys.platform == "win32" and (self._ready or marker_path.exists()):
             from app.watchdog_process.process_tree import cleanup_owned_process_tree

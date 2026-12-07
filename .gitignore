@@ -95,6 +95,7 @@ tests/
 !/tests/vue-dashboard/backend/test_pvfs_catalog_completion.py
 !/tests/vue-dashboard/backend/test_session_field_migration.py
 !/tests/vue-dashboard/backend/test_runtime_field_ownership.py
+!/tests/vue-dashboard/backend/test_watchdog_prelaunch_retry.py
 !/tests/vue-dashboard/backend/test_session_field_ownership.py
 !/tests/vue-dashboard/backend/test_session_ownership_oracle.py
 !/tests/vue-dashboard/backend/test_finalizer_module_entrypoint.py
