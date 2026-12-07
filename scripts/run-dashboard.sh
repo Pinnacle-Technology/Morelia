@@ -66,5 +66,5 @@ done
     exec node node_modules/vite/bin/vite.js --host 127.0.0.1 --port 5173 --strictPort
 ) &
 frontend_pid=$!
-echo 'Open http://localhost:5173 in Windows. Press Ctrl+C to stop both servers.'
+echo 'Open http://localhost:5173 in your browser. Press Ctrl+C to stop both servers.'
 wait -n "$backend_pid" "$frontend_pid"

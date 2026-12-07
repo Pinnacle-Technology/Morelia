@@ -5,6 +5,13 @@ trap 'echo "Setup failed at line $LINENO. Fix the error above and rerun." >&2' E
 repo_url=${1:-https://github.com/Pinnacle-Technology/Morelia.git}
 branch=${2:-watchdog}
 repo_dir=${3:-~/Morelia}
+if [[ ${1:-} == --local-checkout ]]; then
+    repo_dir=${2:?Provide the absolute path to the extracted Morelia repository.}
+    [[ -f "$repo_dir/vue-dashboard/install.py" && -f "$repo_dir/pyproject.toml" ]] || {
+        echo "Incomplete Morelia checkout at $repo_dir." >&2
+        exit 1
+    }
+fi
 repo_dir=${repo_dir/#\~/$HOME}
 [[ "$repo_dir" = /* ]] || { echo 'Repository path must be absolute or start with ~/.' >&2; exit 1; }
 [[ $EUID -ne 0 ]] || { echo 'Open Ubuntu and create/use a regular Linux user first; do not run setup as root.' >&2; exit 1; }
@@ -16,12 +23,25 @@ esac
 command -v apt-get >/dev/null || { echo 'apt-get is required.' >&2; exit 1; }
 echo "Setting up Morelia on ${PRETTY_NAME:-$ID}."
 
-sudo apt-get update
-sudo apt-get install -y git curl ca-certificates xz-utils build-essential cmake pkg-config \
-    python3 python3-venv python3-dev usbutils libusb-1.0-0-dev libftdi1-dev
-sudo usermod -aG dialout "$USER"
+packages=(git curl ca-certificates xz-utils build-essential cmake pkg-config
+    python3 python3-venv python3-dev usbutils libusb-1.0-0-dev libftdi1-dev)
+missing=()
+for package in "${packages[@]}"; do
+    if [[ $(dpkg-query -W -f='${db:Status-Status}' "$package" 2>/dev/null) != installed ]]; then
+        missing+=("$package")
+    fi
+done
+if (( ${#missing[@]} )); then
+    sudo apt-get update
+    sudo apt-get install -y "${missing[@]}"
+fi
+if [[ " $(id -nG "$(id -un)") " != *' dialout '* ]]; then
+    sudo usermod -aG dialout "$(id -un)"
+fi
 
-if [[ -e "$repo_dir" ]]; then
+if [[ ${1:-} == --local-checkout ]]; then
+    echo "Installing from $repo_dir."
+elif [[ -e "$repo_dir" ]]; then
     [[ -d "$repo_dir/.git" ]] || { echo "$repo_dir exists but is not a Git checkout; choose another path." >&2; exit 1; }
     [[ "$(git -C "$repo_dir" remote get-url origin)" = "$repo_url" ]] || { echo 'Existing checkout has a different origin; choose another path.' >&2; exit 1; }
     [[ "$(git -C "$repo_dir" branch --show-current)" = "$branch" ]] || { echo 'Existing checkout is on a different branch; switch it yourself or choose another path.' >&2; exit 1; }
@@ -70,20 +90,25 @@ else
     "$tools_dir/bin/python" -m pip install --upgrade pip uv
     "$tools_dir/bin/uv" venv --python 3.12 --managed-python --seed "$repo_dir/.venv-wsl"
 fi
-"$python" -m pip install --upgrade pip
-"$python" -m pip install -e "$repo_dir" -e "$repo_dir/vue-dashboard/backend[dev,hardware,all-sinks]"
-"$python" -m pip check
-(
-    cd "$repo_dir/vue-dashboard/backend"
-    "$python" -m flask --app app db upgrade
-)
-(
-    cd "$repo_dir/vue-dashboard/frontend"
-    npm ci
-    npm run build
-)
+if [[ -f "$repo_dir/vue-dashboard/install.py" ]]; then
+    "$python" "$repo_dir/vue-dashboard/install.py"
+else
+    # Older dashboard branches predate the shared installer.
+    "$python" -m pip install --upgrade pip
+    "$python" -m pip install -e "$repo_dir" -e "$repo_dir/vue-dashboard/backend[dev,hardware,all-sinks]"
+    "$python" -m pip check
+    (
+        cd "$repo_dir/vue-dashboard/backend"
+        "$python" -m flask --app app db upgrade
+    )
+    (
+        cd "$repo_dir/vue-dashboard/frontend"
+        npm ci
+        npm run build
+    )
+fi
 echo
-echo 'Setup complete. Open a fresh Ubuntu login session for dialout group membership.'
+echo 'Setup complete. Log out and back in for dialout group membership.'
 printf 'Start the dashboard: cd %q && bash scripts/run-dashboard.sh\n' "$repo_dir"
-echo 'Windows browser: http://localhost:5173'
+echo 'Open http://localhost:5173 in your browser.'
 echo 'USB serial ports in Linux use /dev/ttyUSB* or /dev/ttyACM*, not COM names.'
