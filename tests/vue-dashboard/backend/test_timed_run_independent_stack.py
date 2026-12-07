@@ -66,7 +66,7 @@ def stack(tmp_path):
         # Queue-manager endpoints are keyed by serial-port identity. Distinct
         # fictional ports isolate concurrent full stacks at that real boundary.
         "TIMED_SERIAL_PORT_BASE": str(10000 + 2 * port),
-        "TIMED_SERIAL_START_DELAY": "2",
+        "TIMED_SERIAL_START_DELAY": os.environ.get("TIMED_SERIAL_START_DELAY", "2"),
         "PYTHONPATH": os.pathsep.join([str(HARNESS), str(ROOT / "vue-dashboard/backend"), str(ROOT / "src")]),
         "MORELIA_SRC": str(ROOT / "src"), "FLASK_CONFIG": "development",
         "DATABASE_URL": "sqlite:///" + str(tmp_path / "stack.sqlite3"),

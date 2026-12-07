@@ -53,6 +53,7 @@ def _stream(
         if reconnect_config is not None:
             source_id = getattr(reconnect_config[0], "device_id", source_id)
         started = last_real = time.monotonic()
+        received_sample = False
         failure_start = None
         placeholders = failures = 0
         last_status = last_reconnect = float("-inf")
@@ -100,7 +101,12 @@ def _stream(
                     except Exception as exc:
                         now = time.monotonic()
                         failures += 1
-                        if enabled:
+                        # The watchdog owns the first-packet deadline. Reopening a warming
+                        # device on each read timeout can prevent its first sample entirely.
+                        waiting_for_first = (
+                            not received_sample and failure_start is None and isinstance(exc, TimeoutError)
+                        )
+                        if enabled and not waiting_for_first:
                             if failure_start is None:
                                 failure_start = last_real
                             fill(now)
@@ -148,6 +154,7 @@ def _stream(
                     failures = placeholders = 0
                     failure_start = None
                     last_real = now
+                    received_sample = True
                     observer.on_next(packet)
         finally:
             pod.close_port()
