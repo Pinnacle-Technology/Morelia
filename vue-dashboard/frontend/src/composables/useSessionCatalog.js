@@ -14,9 +14,7 @@ import { nextPollDelay } from "../session-catalog-poll";
  *   so a naive `setInterval(refresh)` would strobe the list every tick.
  * - **Last-good-wins on a failed poll.** One blipped request must not empty an
  *   operator's overview mid-run. Same call as SessionDetailPage.refreshDetail().
- * - **No overlapping reads.** loadSessionCatalog() fires two requests; a slow
- *   backend plus a short interval otherwise stacks them and lets an older
- *   response land after a newer one.
+ * - **No overlapping reads.** An older response could replace a newer one.
  *
  * @param {object}   options
  * @param {Function} options.load  Injectable catalog loader (tests pass a fake).

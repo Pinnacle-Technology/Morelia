@@ -101,14 +101,9 @@ class BackendEventRepository:
             .limit(1)
         ).first()
 
-    def latest_report_for_session(self, session_id: int) -> BackendEvent | None:
-        """Return the newest phase-bearing runtime report for a session.
-
-        Activity notifications share this table for SSE replay, so report reads
-        must name the runtime-report contract explicitly rather than relying on
-        incidental columns alone.
-        """
-        return db.session.scalars(
+    def latest_phase_report_query(self, session_id):
+        """Select the last runtime report that supplied a session phase."""
+        return (
             db.select(BackendEvent)
             .where(
                 BackendEvent.session_id == session_id,
@@ -117,7 +112,10 @@ class BackendEventRepository:
             )
             .order_by(BackendEvent.id.desc())
             .limit(1)
-        ).first()
+        )
+
+    def latest_report_for_session(self, session_id: int) -> BackendEvent | None:
+        return db.session.scalar(self.latest_phase_report_query(session_id))
 
     def latest_runtime_report_for_session(self, session_id: int) -> BackendEvent | None:
         """Return the newest runtime report, including direct watchdog telemetry."""

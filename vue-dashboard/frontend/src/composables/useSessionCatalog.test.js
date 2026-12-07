@@ -120,6 +120,27 @@ it("re-reads immediately when a hidden tab becomes visible again", async () => {
   catalog.stop();
 });
 
+it("polls idle history every 15 seconds and pauses when an in-flight read ends in a hidden tab", async () => {
+  let release;
+  const load = vi.fn().mockResolvedValueOnce(live([]))
+    .mockImplementationOnce(() => new Promise(resolve => { release = resolve; }))
+    .mockResolvedValue(live([]));
+  const visibility = fakeVisibility();
+  const catalog = useSessionCatalog({ load, visibility });
+  catalog.start();
+  await vi.advanceTimersByTimeAsync(14999);
+  expect(load).toHaveBeenCalledTimes(1);
+  await vi.advanceTimersByTimeAsync(1);
+  expect(load).toHaveBeenCalledTimes(2);
+  visibility.set("hidden");
+  release(live([]));
+  await vi.advanceTimersByTimeAsync(60000);
+  expect(load).toHaveBeenCalledTimes(2);
+  visibility.set("visible");
+  expect(load).toHaveBeenCalledTimes(3);
+  catalog.stop();
+});
+
 it("drops a response that lands after stop()", async () => {
   let release;
   const load = vi.fn(() => new Promise((resolve) => { release = () => resolve(live(rows("late"))); }));

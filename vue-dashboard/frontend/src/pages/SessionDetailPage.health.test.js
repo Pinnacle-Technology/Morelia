@@ -50,6 +50,25 @@ async function mount(snapshot, props = {}) {
   return vm.$.setupState;
 }
 
+it("labels hardware cards with the assigned device's registered name or hardware ID", async () => {
+  const snapshot = reportedSession();
+  snapshot.session.source_template_snapshot = { content: { device_flows: [
+    { nickname: "Template alias", device_template_path: "shared.toml", hardware_id: "PREFERRED" },
+    { nickname: "Flow alias", device_template_path: "shared.toml" },
+    { device_type: "pod8401hr", device_template_path: "shared.toml" },
+  ] } };
+  snapshot.assigned_devices = [
+    { registered_nickname: "Left rig", hardware_id: "ABC" },
+    { registered_nickname: null, hardware_id: "DEF" },
+    { registered_nickname: null, hardware_id: null },
+  ];
+  const page = await mount(snapshot);
+  const html = await renderToString(createSSRApp({ ...SessionDetailPage, setup: () => page }, { sessionId: "63" }));
+  const headings = [...html.matchAll(/<header class="source-flow__heading"[^>]*>(.*?)<\/header>/gs)]
+    .map(([, header]) => header.match(/<h4[^>]*>(.*?)<\/h4>/s)?.[1]);
+  expect(headings).toEqual(["Left rig", "DEF", undefined]);
+});
+
 it("uses the current file check for a previously merged recovery output", async () => {
   const snapshot = reportedSession();
   snapshot.sinks = [{

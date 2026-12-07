@@ -6,7 +6,7 @@ afterEach(() => vi.restoreAllMocks());
 const session = { id: "live-1", name: "Live session", status: "active", device_flows: [] };
 
 it("returns a degraded live catalog when only the overview request fails", async () => {
-  vi.stubGlobal("fetch", vi.fn((url) => url.includes("overview")
+  vi.stubGlobal("fetch", vi.fn((url) => url.includes("overview") || url.endsWith("/catalog")
     ? Promise.reject(new Error("overview offline"))
     : Promise.resolve({ ok: true, json: async () => [session] })));
 

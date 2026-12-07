@@ -18,6 +18,7 @@ from app.api.schemas import (
     RecoverSessionSchema,
     SessionActivityListQuerySchema,
     SessionActivityPageSchema,
+    SessionCatalogRowSchema,
     SessionCompletionSchema,
     SessionDiagnosticExportQuerySchema,
     SessionDiagnosticListQuerySchema,
@@ -83,6 +84,12 @@ def _live_health():
 @blp.response(200, SessionSchema(many=True))
 def list_sessions():
     return session_service.list_all()
+
+
+@blp.route("/catalog", methods=["GET"])
+@blp.response(200, SessionCatalogRowSchema(many=True))
+def session_catalog():
+    return session_status_service.catalog(live_health=_live_health())
 
 
 @blp.route("/name-suggestion", methods=["GET"])

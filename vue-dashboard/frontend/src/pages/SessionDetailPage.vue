@@ -188,12 +188,13 @@ const sourceDeviceTemplatesByPath = computed(() => new Map(
   sourceDeviceTemplates.value.map((item) => [normalizeTemplatePath(item?.file_path), item]),
 ));
 const sourceFlowDetails = computed(() => sourceInformationFlows.value.map((flow, index) => {
+  const device = detail.value?.assigned_devices?.[index];
   const path = typeof flow?.device_template_path === "string" ? flow.device_template_path : "";
   const linkedTemplate = sourceDeviceTemplatesByPath.value.get(normalizeTemplatePath(path));
   const parameters = linkedTemplate?.content?.parameters;
   const stats = [];
   const deviceType = linkedTemplate?.type ?? linkedTemplate?.content?.type ?? flow?.device_type ?? flow?.type;
-  if (flow?.hardware_id != null) stats.push({ label: "Hardware ID", value: formatTemplateStatValue(flow.hardware_id) });
+  if (device?.hardware_id) stats.push({ label: "Hardware ID", value: device.hardware_id });
   if (deviceType != null) stats.push({ label: "Device type", value: formatTemplateStatValue(deviceType) });
   if (flow?.port != null) stats.push({ label: "Port", value: formatTemplateStatValue(flow.port) });
   if (parameters && typeof parameters === "object") {
@@ -206,7 +207,7 @@ const sourceFlowDetails = computed(() => sourceInformationFlows.value.map((flow,
   const observedHash = linkedTemplate?.content_hash ?? null;
   return {
     key: `${path || "stream"}-${index}`,
-    title: flow?.nickname || flow?.device_type || path.split("/").pop()?.replace(/\.toml$/i, "") || `Stream ${index + 1}`,
+    deviceLabel: device?.registered_nickname || device?.hardware_id,
     revisionDiffers: Boolean(expectedHash && observedHash && expectedHash !== observedHash),
     stats,
     statsUnavailable: linkedTemplate
@@ -1172,7 +1173,7 @@ const tabTones = computed(() => ({
               <header class="source-flow__heading">
                 <div>
                   <span>Device {{ flowIndex + 1 }}</span>
-                  <h4>{{ flow.title }}</h4>
+                  <h4 v-if="flow.deviceLabel">{{ flow.deviceLabel }}</h4>
                 </div>
                 <span v-if="flow.revisionDiffers" class="source-flow__revision source-flow__revision--changed">
                   Configuration changed since this run

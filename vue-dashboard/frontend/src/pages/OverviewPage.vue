@@ -33,6 +33,7 @@ const deviceConfigs = ref([]);
 const recentIncidents = ref([]);
 const recentHistoryState = ref("loading");
 const recentHistoryError = ref("");
+const sessionNames = computed(() => new Map(props.sessions.map((session) => [String(session.id), session.name])));
 const deviceFlows = computed(() => props.sessions.flatMap((session) =>
   (Array.isArray(session.deviceFlows) ? session.deviceFlows : []).map((flow) => ({
     ...flow,
@@ -263,7 +264,7 @@ const {
                     type="button"
                     @click.stop="$emit('open-session', String(incident.session_id))"
                   >
-                    Session {{ incident.session_id }}
+                    {{ sessionNames.get(String(incident.session_id)) || "Session name unavailable" }}
                   </button>
                 </td>
                 <td><code>{{ incidentStream(incident) }}</code></td>

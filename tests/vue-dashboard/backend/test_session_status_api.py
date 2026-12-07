@@ -5,8 +5,10 @@ from types import SimpleNamespace
 import pytest
 
 from app.database import db
-from app.domain.enums import GapConfidence, SessionStatus
+from app.domain.enums import DeviceType, GapConfidence, SessionStatus
+from app.models.device_config import DeviceConfig
 from app.models.output_file import OutputFile
+from app.models.runtime_manifest import RuntimeManifest
 from app.models.session import Session
 from app.repositories.backend_events import BackendEventRepository
 from app.repositories.incidents import IncidentRepository
@@ -129,6 +131,41 @@ def test_status_snapshot_explains_automatic_recovery_retry(client, app):
     assert body["recovery"]["hardware_access"] == "blocked"
     assert body["recovery"]["attempt"] == 2
     assert "retrying" in body["recovery"]["operator_message"].lower()
+
+
+def test_assigned_devices_use_registered_names_and_preserve_run_order(client, app):
+    with app.app_context():
+        named = DeviceConfig(device_type=DeviceType.POD8206HR, hardware_id="ABC", port="COM1")
+        unnamed = DeviceConfig(device_type=DeviceType.POD8401HR, hardware_id="ABC", port="COM2")
+        db.session.add_all([named, unnamed])
+        db.session.flush()
+        db.session.add(Session(id=10, name="shared template", device_flows=[
+            {"device_config_id": unnamed.id, "nickname": "flow alias"},
+            {"device_config_id": named.id, "nickname": "template.toml"},
+        ]))
+        db.session.commit()
+
+    registration = client.post("/api/v1/device-registrations", json={
+        "type": "pod8206hr", "hardware_id": "ABC", "nickname": "Left rig",
+    })
+    assert registration.status_code == 200
+    expected = [
+        {"hardware_id": "ABC", "registered_nickname": None},
+        {"hardware_id": "ABC", "registered_nickname": "Left rig"},
+    ]
+    assert client.get("/api/v1/sessions/10/status").get_json()["assigned_devices"] == expected
+
+    with app.app_context():
+        db.session.add(RuntimeManifest(session_id=10, hash="run-10", schema_version="1", content={
+            "device_flows": [
+                {"device_id": "pod8401hr:REPLACED", "hardware_id": "REPLACED", "nickname": "flow alias"},
+                {"device_id": "pod8206hr:ABC", "hardware_id": "ABC", "nickname": "template.toml"},
+            ],
+        }))
+        db.session.commit()
+    assert client.get("/api/v1/sessions/10/status").get_json()["assigned_devices"] == [
+        {"hardware_id": "REPLACED", "registered_nickname": None}, expected[1],
+    ]
 
 
 def test_status_snapshot_unknown_session_returns_404(client):

@@ -27,6 +27,8 @@ from collections.abc import Mapping
 from datetime import UTC, datetime
 from pathlib import Path
 
+from sqlalchemy.orm import defer
+
 from app.config import get_config
 from app.control.event_poller import telemetry_freshness
 from app.database import db
@@ -34,6 +36,8 @@ from app.domain.enums import HealthState, IncidentStatus, SessionStatus
 from app.domain.errors import SessionNotFound
 from app.domain.recovery_progress import normalize_recovery_progress
 from app.models.backend_event import BackendEvent
+from app.models.device_config import DeviceConfig
+from app.models.device_registration import DeviceRegistration
 from app.models.incident import Incident
 from app.models.output_file import OutputFile
 from app.models.runtime_ownership import RuntimeOwnership
@@ -42,7 +46,7 @@ from app.repositories.backend_events import BackendEventRepository
 from app.repositories.incidents import IncidentRepository
 from app.repositories.recovery_gaps import RecoveryGapRepository
 from app.repositories.runtime_ownership import RuntimeOwnershipRepository
-from app.repositories.sessions import SessionRepository
+from app.repositories.sessions import SessionRepository, published_session_clause, session_device_flows
 from app.services import escalation, operations, recovery_contract, session_completion
 from app.services.incidents import requires_action_for_reason
 
@@ -581,6 +585,44 @@ def _sink_status_view(
     return entries
 
 
+def catalog(*, live_health: Mapping[str, HealthState] | None = None) -> list[dict]:
+    """Load the dashboard rows and the recording details needed for blocked starts."""
+    phase = (
+        _events.latest_phase_report_query(Session.id)
+        .with_only_columns(BackendEvent.phase).correlate(Session).scalar_subquery()
+    )
+    query = (
+        db.select(Session, phase, Session.id.in_(session_completion.released_sessions()))
+        .options(defer(Session.source_template_snapshot), defer(Session.recording_inventory))
+        .where(published_session_clause())
+        .order_by(Session.id)
+    )
+    attention = {}
+    for incident in db.session.execute(
+        db.select(Incident.session_id, Incident.reason, Incident.opened_at)
+        .where(Incident.status.in_(_OPEN_INCIDENT_STATUSES))
+        .order_by(Incident.opened_at.desc(), Incident.id.desc())
+    ):
+        if requires_action_for_reason(incident.reason):
+            attention.setdefault(incident.session_id, incident)
+
+    rows = []
+    for session, latest_phase, released in db.session.execute(query):
+        incident = attention.get(session.id)
+        rows.append({
+            "session": session,
+            "health": _health_value(session, live_health),
+            "phase": latest_phase,
+            "attention_reason": incident.reason if incident else None,
+            "attention_since": incident.opened_at if incident else None,
+            "release_confirmed": released,
+            "blocking_completion": (
+                session_completion.describe_session(session) if session.completion_id and not released else None
+            ),
+        })
+    return rows
+
+
 def fleet_overview(
     *,
     live_health: Mapping[str, HealthState] | None = None,
@@ -622,6 +664,34 @@ def fleet_overview(
         "total_count": len(sessions),
         "sessions": rows,
     }
+
+
+def _assigned_devices(session: Session) -> list[dict]:
+    flows = session_device_flows(session)
+    config_ids = {flow["device_config_id"] for flow in flows if flow.get("device_config_id") is not None}
+    config_identities = {}
+    if config_ids:
+        configs = db.select(DeviceConfig.id, DeviceConfig.device_type, DeviceConfig.hardware_id)
+        config_identities = {
+            row.id: (row.device_type, row.hardware_id)
+            for row in db.session.execute(configs.where(DeviceConfig.id.in_(config_ids)))
+        }
+
+    identities = []
+    for flow in flows:
+        device_type = flow.get("device_type") or (flow.get("device_id") or "").partition(":")[0]
+        identity = config_identities.get(flow.get("device_config_id"), (device_type, flow.get("hardware_id")))
+        identities.append(identity)
+
+    hardware_ids = {hardware_id for _, hardware_id in identities if hardware_id}
+    nicknames = {}
+    if hardware_ids:
+        registrations = db.select(DeviceRegistration).where(DeviceRegistration.hardware_id.in_(hardware_ids))
+        nicknames = {(row.device_type, row.hardware_id): row.nickname for row in db.session.scalars(registrations)}
+    return [
+        {"hardware_id": hardware_id, "registered_nickname": nicknames.get((device_type, hardware_id))}
+        for device_type, hardware_id in identities
+    ]
 
 
 def detail(
@@ -672,6 +742,7 @@ def detail(
     return {
         "session": session,
         "completion": completion,
+        "assigned_devices": _assigned_devices(session),
         "health": _health_value(session, live_health),
         "phase": _phase_value(phase_report),
         "latest_report": _latest_report(

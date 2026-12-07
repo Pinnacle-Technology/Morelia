@@ -4,6 +4,27 @@ import { normalizeSession } from "./session-utils";
 import { durationSecondsFromMinutes, maxDurationSeconds, validateDurationSeconds } from "./session-timing";
 
 export async function loadSessionCatalog() {
+  let rows;
+  try {
+    rows = await requestJson("/api/v1/sessions/catalog");
+  } catch {
+    return loadLegacySessionCatalog();
+  }
+  if (!Array.isArray(rows) || rows.some((row) => row?.session?.id == null)) {
+    throw new TypeError("The session catalog API returned an unexpected response shape.");
+  }
+  return {
+    sessions: rows.map((row) => ({
+      ...normalizeSession(row.session, row),
+      releaseConfirmed: row.release_confirmed,
+      completion: row.blocking_completion ?? null,
+    })),
+    state: "live",
+    error: "",
+  };
+}
+
+async function loadLegacySessionCatalog() {
   const [storedResult, fleetResult] = await Promise.allSettled([
     requestJson("/api/v1/sessions/"),
     requestJson("/api/v1/sessions/overview"),
@@ -28,10 +49,11 @@ export async function loadSessionCatalog() {
 
   const fleetById = new Map((fleet?.sessions ?? []).map((session) => [String(session.id), session]));
   return {
-    sessions: storedSessions.map((session) => ({
-      ...normalizeSession(session, fleetById.get(String(session.id))),
-      completion: fleetById.get(String(session.id))?.completion ?? session.completion ?? null,
-    })),
+    sessions: storedSessions.map((session) => {
+      const overview = fleetById.get(String(session.id));
+      const completion = overview?.completion ?? session.completion ?? null;
+      return { ...normalizeSession(session, overview), releaseConfirmed: completion?.release_confirmed, completion };
+    }),
     state: fleetResult.status === "fulfilled" ? "live" : "degraded",
     error: fleetResult.status === "fulfilled"
       ? ""

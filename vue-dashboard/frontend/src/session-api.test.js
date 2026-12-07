@@ -15,19 +15,21 @@ afterEach(() => {
 
 it("retains authoritative completion on completed catalog rows", async () => {
   const completion = { id: 3, phase: "recovering", start_blocked: true };
-  vi.stubGlobal("fetch", vi.fn(async (url) => ({ ok: true, json: async () => url.endsWith("/sessions/")
-    ? [{ id: 7, status: "completed", device_flows: [] }]
-    : { sessions: [{ id: 7, completion }] } })));
+  const fetch = vi.fn(async () => ({ ok: true, json: async () => [
+    { session: { id: 7, status: "completed", device_flows: [] }, blocking_completion: completion },
+  ] }));
+  vi.stubGlobal("fetch", fetch);
   expect((await loadSessionCatalog()).sessions[0]).toMatchObject({ lifecycle: "Completed", completion });
+  expect(fetch.mock.calls.map(([url]) => url)).toEqual(["/api/v1/sessions/catalog"]);
 });
 
 it("retains stored completion if the overview is unavailable", async () => {
-  const completion = { id: 3, phase: "attention", start_blocked: true };
+  const completion = { id: 3, phase: "attention", release_confirmed: true, start_blocked: true };
   vi.stubGlobal("fetch", vi.fn(async (url) => {
     if (!url.endsWith("/sessions/")) throw new Error("offline");
     return { ok: true, json: async () => [{ id: 7, status: "completed", device_flows: [], completion }] };
   }));
-  expect((await loadSessionCatalog()).sessions[0].completion).toEqual(completion);
+  expect((await loadSessionCatalog()).sessions[0]).toMatchObject({ releaseConfirmed: true, completion });
 });
 
 it("requests explicit finalization recovery independently of Stop", async () => {
@@ -40,28 +42,15 @@ it("requests explicit finalization recovery independently of Stop", async () => 
 });
 
 it("maps overview incident context into the attention card model", async () => {
-  vi.stubGlobal("fetch", vi.fn(async (url) => ({
+  vi.stubGlobal("fetch", vi.fn(async () => ({
     ok: true,
-    json: async () => url.endsWith("/sessions/")
-      ? [{
-          id: 7,
-          name: "attention-card",
-          status: "active",
-          device_flows: [],
-        }]
-      : {
-          running_count: 1,
-          total_count: 1,
-          sessions: [{
-            id: 7,
-            name: "attention-card",
-            status: "active",
-            health: "failed",
-            phase: "running",
-            attention_reason: "stream unhealthy",
-            attention_since: "2026-08-19T18:42:00+00:00",
-          }],
-        },
+    json: async () => [{
+      session: { id: 7, name: "attention-card", status: "active", device_flows: [] },
+      health: "failed",
+      phase: "running",
+      attention_reason: "stream unhealthy",
+      attention_since: "2026-08-19T18:42:00+00:00",
+    }],
   })));
 
   const catalog = await loadSessionCatalog();

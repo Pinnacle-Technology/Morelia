@@ -354,6 +354,32 @@ def test_status_api_exposes_same_authoritative_result(app, client, tmp_path):
     assert response.json["session"]["completion"] == response.json["completion"]
 
 
+def test_catalog_checks_hardware_release_without_verifying_released_recordings(app, client, tmp_path, monkeypatch):
+    with app.app_context():
+        session, operation, rows = seed(tmp_path)
+        release(session, operation)
+        verified(rows[0], tmp_path)
+        operation_id = operation.id
+
+    def unexpected_file_check(*args):
+        pytest.fail("Catalog verified a released recording")
+
+    monkeypatch.setattr(session_completion, "artifact_is_current", unexpected_file_check)
+    row, = client.get("/api/v1/sessions/catalog").json
+    assert row["release_confirmed"] and row["blocking_completion"] is None
+
+    from app.models.operation import Operation
+
+    with app.app_context():
+        operation = db.session.get(Operation, operation_id)
+        operation.details = {**operation.details, "teardown_confirmed": False}
+        db.session.commit()
+    row, = client.get("/api/v1/sessions/catalog").json
+    assert not row["release_confirmed"]
+    assert row["blocking_completion"]["start_blocked"] is True
+    assert row["blocking_completion"]["phase"] == "attention"
+
+
 def test_one_status_response_uses_one_recording_readiness_snapshot(app, client, tmp_path, monkeypatch):
     with app.app_context():
         session, op, rows = seed(tmp_path)

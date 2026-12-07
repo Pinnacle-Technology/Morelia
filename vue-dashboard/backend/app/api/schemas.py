@@ -372,6 +372,25 @@ class UpdateSessionNoteSchema(Schema):
             raise ValidationError("Must not be blank.", field_name="body")
 
 
+class CatalogSessionSchema(SessionSchema):
+    class Meta:
+        fields = (
+            "id", "name", "status", "policy", "experiment_id", "duration_seconds",
+            "recording_bounds", "started_at", "ended_at", "schedule", "device_flows",
+            "scheduled_for", "cancellation_details", "created_at",
+        )
+
+
+class SessionCatalogRowSchema(Schema):
+    session = fields.Nested(CatalogSessionSchema)
+    phase = fields.String(allow_none=True)
+    health = fields.String(allow_none=True)
+    attention_reason = fields.String(allow_none=True)
+    attention_since = fields.DateTime(allow_none=True)
+    release_confirmed = fields.Boolean()
+    blocking_completion = fields.Nested(SessionCompletionSchema, allow_none=True)
+
+
 class FleetSessionRowSchema(Schema):
     """One fleet row, including context for an operator-actionable incident."""
 
@@ -1148,10 +1167,16 @@ class StatusSessionSchema(SessionSchema):
     completion = fields.Nested(SessionCompletionSchema, dump_only=True, allow_none=True)
 
 
+class AssignedDeviceSchema(Schema):
+    hardware_id = fields.String(allow_none=True)
+    registered_nickname = fields.String(allow_none=True)
+
+
 class SessionStatusSnapshotSchema(Schema):
     """Richer-than-``GET /sessions/<id>`` aggregate detail snapshot (6g)."""
 
     session = fields.Nested(StatusSessionSchema)
+    assigned_devices = fields.List(fields.Nested(AssignedDeviceSchema))
     completion = fields.Nested(SessionCompletionSchema, allow_none=True)
     health = fields.String(allow_none=True)
     phase = fields.String(allow_none=True)
