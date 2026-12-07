@@ -121,6 +121,16 @@ class NotFinalizable(Exception):
 
 
 @dataclass(frozen=True)
+class PublishedCatalogFile:
+    path: str
+    sha256: str
+    component: dict
+    may_regenerate: bool
+    verify_source: bool
+    output_warnings: tuple[str, ...]
+
+
+@dataclass(frozen=True)
 class ComponentRef:
     """Immutable snapshot of one physical component handed to a merger.
 
@@ -141,6 +151,7 @@ class ComponentRef:
     termination_reason: str | None
     sample_loss: int = 0
     byte_loss: int = 0
+    prior_publication: PublishedCatalogFile | None = None
 
 
 @dataclass(frozen=True)
@@ -173,7 +184,16 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
-def _as_ref(row: OutputFile) -> ComponentRef:
+def _as_ref(row: OutputFile, details: dict) -> ComponentRef:
+    saved = details.get("previous_catalog_files", {}).get(row.output_id)
+    publication = None
+    if saved:
+        publication = PublishedCatalogFile(
+            path=saved["path"], sha256=saved["sha256"], component=saved["component"],
+            may_regenerate=not (saved["original"] or details.get("verify_published_only")),
+            verify_source=saved.get("verify_source", False),
+            output_warnings=tuple(saved.get("output_warnings") or []),
+        )
     return ComponentRef(
         output_id=row.output_id,
         segment_index=row.segment_index,
@@ -187,6 +207,7 @@ def _as_ref(row: OutputFile) -> ComponentRef:
         termination_reason=row.termination_reason,
         sample_loss=row.sample_loss or 0,
         byte_loss=row.byte_loss or 0,
+        prior_publication=publication,
     )
 
 
@@ -553,7 +574,7 @@ class OutputFilesRepository:
             fence_token=new_token,
             sink_type=head_ref.sink_type,
             base_path=head_ref.path,
-            components=tuple(_as_ref(c) for c in components),
+            components=tuple(_as_ref(c, head_ref.finalization_details or {}) for c in components),
             finalization_required=bool(head_ref.finalization_required),
             attempt_number=new_token - baseline,
             pvfs_finalization_mode=self._pvfs_mode(head_ref),
@@ -786,11 +807,11 @@ class OutputFilesRepository:
             for key in ("components", "warnings"):
                 if key not in details and key in previous:
                     details = {key: previous[key], **details}
-            if "manual_retry_after_token" in previous:
-                details = {
-                    "manual_retry_after_token": previous["manual_retry_after_token"],
-                    **details,
-                }
+            for key in (
+                "manual_retry_after_token", "previous_catalog_files", "verify_published_only"
+            ):
+                if key in previous:
+                    details[key] = previous[key]
             result = db.session.execute(
                 db.update(OutputFile)
                 .where(

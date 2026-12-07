@@ -59,7 +59,9 @@ The backend supervises one finalizer. Before replacing it, the driver releases i
 
 ## Verification and limits
 
-The PVFS worker checks catalog attachment before publication and fingerprints files with bounded reads. Optional combining retains the merger's content checks. Publication checks the staged file versions and exposes all results in one fenced database transaction. A failed partial publication cannot make the output Ready. Later status and Start checks compare device, inode, size, and modification time for every published file. They do not rehash a large recording while holding the admission lock. Equal-size edits with restored timestamps and storage bit rot are outside this freshness check.
+The PVFS worker checks catalog attachment before publication and fingerprints files with bounded reads. Optional combining retains the merger's content checks. Publication checks the staged file versions and exposes all results in one fenced database transaction. A failed partial publication cannot make the output Ready. Later recording status checks compare device, inode, size, and modification time for every published file. Equal-size edits with restored timestamps and storage bit rot are outside this freshness check.
+
+For separately published PVFS files, a timestamp or file identity change with the same size triggers a background SHA-256 check. If the bytes match, the worker records the new file version and the output returns to Ready. A changed original stays in Attention on retry. Restoring the verified bytes allows a retry to succeed. Read-only viewers can stay open during catalog checks. A writable handle can delay verification until the writer closes the file.
 
 PVFS catalog attachment leaves sample members unchanged. It preserves existing acquisition and loss warnings but does not discover new sample gaps or corruption. Optional PVFS combining checks sample values, NaNs, and time gaps. CSV verification checks the header, rows, and component counts. EDF verification reads digital samples back; supported contiguous chains can merge. EDF gaps, overlaps, or continuation annotations that cannot be preserved cause attention.
 
@@ -77,7 +79,9 @@ Migration `0002_recording_completion.py` establishes the original completion sch
 
 Migration 0003 validates conflicting copies before changing schema or data. It rejects a runtime endpoint without a durable owner, conflicting credentials or hashes, and inconsistent release or required-inventory evidence. Errors name the affected record without displaying credentials. SQLite must be version 3.35 or newer. Native column removal avoids rebuilding `sessions` and cascading deletion of its child records. The normal backend deployment command is `flask --app app db upgrade`, using the backend environment and intended `DATABASE_URL`.
 
-Migration `0004_pvfs_finalization_mode.py` adds the saved session preference, defaulting existing sessions to `separate`. Upgrade the application database before running this code. This change does not automatically reprocess earlier completed outputs.
+Migration `0004_pvfs_finalization_mode.py` adds the saved session preference, defaulting existing sessions to `separate`. Upgrade the application database before running this code.
+
+Older PVFS completion records can point to copies in a `.final-<id>` directory. If a copy is missing, the finalizer can recheck the retained originals against their saved hashes. A historical single-file `recording.pvfs` can use the original when its verification record shows that the published file and the original had identical bytes. The finalizer retains earlier recording warnings. A historical combined output needs separate evidence for the combined file.
 
 The backend and finalizer must run the same code and schema. `FINALIZER_PROCESS_ENABLED` must be enabled for background progress. Existing lease, heartbeat, retry, and polling settings still apply. The implementation was checked on disposable databases; no live database migration or hardware Stop was performed during development.
 

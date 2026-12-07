@@ -88,6 +88,29 @@ def _success(request, directory, temporary, components, *, sample_count=None, ex
     return result
 
 
+def _recheck_catalog_file(component):
+    from app.finalizer_process.attempt import artifact_version, hash_stream
+    from app.output.pvfs_catalog import closed_file_read
+    from app.services.output_finalization import FinalizedFile
+
+    published = component.prior_publication
+    try:
+        with closed_file_read(published.path, shared=True) as stream:
+            digest = hash_stream(stream)
+            version = tuple(artifact_version(published.path))
+    except FileNotFoundError as exc:
+        if published.may_regenerate:
+            return None
+        raise ValueError("The verified recording file is missing") from exc
+    if digest != published.sha256:
+        if published.may_regenerate:
+            return None
+        raise ValueError("The contents of the verified recording changed")
+    return FinalizedFile(
+        (component.output_id,), published.path, published.path, digest, version,
+    )
+
+
 def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
     from app.finalizer_process.attempt import artifact_version, verified_digest
     from app.output.pvfs_catalog import prepare_catalog
@@ -104,11 +127,32 @@ def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
         combine = request.pvfs_finalization_mode == "merge" and len(ordered) > 1
         staged = []
         for component in ordered:
+            prior = component.prior_publication
+            if prior and not prior.verify_source:
+                report_progress("verifying", {"components": records, "validation_scope": "catalog"})
+                checked = _recheck_catalog_file(component)
+                if checked is not None:
+                    records.append(prior.component)
+                    staged.append(checked)
+                    continue
             report_progress("recovering", {"components": records, "validation_scope": "catalog"})
             repair, repaired_output = pvfs_repair_paths(component.path, request.finalization_id)
-            path, digest, version, attached = prepare_catalog(component.path, repair)
+            try:
+                path, digest, version, attached = prepare_catalog(component.path, repair)
+            except FileNotFoundError as exc:
+                if prior and not Path(component.path).is_file():
+                    raise ValueError("The verified recording file is missing") from exc
+                raise
+            if prior:
+                source_digest = (
+                    prior.sha256 if prior.verify_source else prior.component.get("source_sha256")
+                )
+                if attached["source_sha256"] != source_digest:
+                    raise ValueError("The contents of the verified recording changed")
             published = repaired_output if path == repair else path
             warnings = _warnings(component) + attached["warnings"]
+            if prior:
+                warnings = list(dict.fromkeys([*prior.component.get("warnings", []), *warnings]))
             record = {
                 **attached,
                 "output_id": component.output_id,
@@ -124,6 +168,9 @@ def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
             ))
         scope = "catalog"
         warnings = [warning for record in records for warning in record.get("warnings", [])]
+        for component in ordered:
+            if component.prior_publication:
+                warnings.extend(component.prior_publication.output_warnings)
         if combine:
             for previous, current in zip(records, records[1:], strict=False):
                 for name, channel in current["channel_ranges"].items():

@@ -360,7 +360,9 @@ def _open_sink_incidents(
     return grouped
 
 
-def _sink_outputs(session_id: int) -> dict[tuple[object, object], dict[str, object]]:
+def _sink_outputs(
+    session_id: int, completion_outputs: list[dict] | None = None,
+) -> dict[tuple[object, object], dict[str, object]]:
     """Durable per-sink output evidence from ``output_files``, keyed by identity.
 
     Loss counters are monotonic, so the sink's durable loss is the max across all
@@ -381,6 +383,9 @@ def _sink_outputs(session_id: int) -> dict[tuple[object, object], dict[str, obje
     except Exception:
         return {}
 
+    if completion_outputs is None and any(row.finalization_required for row in rows):
+        completion_outputs = (session_completion.describe(session_id) or {}).get("outputs", [])
+    by_logical = {out["logical_sink_id"]: out for out in completion_outputs or []}
     by_sink: dict[tuple[object, object], list[OutputFile]] = {}
     for row in rows:
         by_sink.setdefault((row.device_id, row.sink_id), []).append(row)
@@ -406,16 +411,17 @@ def _sink_outputs(session_id: int) -> dict[tuple[object, object], dict[str, obje
         )
         canonical_path = None
         finalized_files = []
+        finalization_phase = head.finalization_phase
         validation_scope = (head.finalization_details or {}).get("validation_scope")
         if head.finalization_required:
-            if (
-                head.artifact_state == "merged"
-                and head.verification_sha256
-                and session_completion.output_is_released(head.logical_sink_id)
-                and session_completion.artifact_is_current(head)
-            ):
-                canonical_path = head.canonical_path
-                finalized_files = (head.finalization_details or {}).get("files", [])
+            output = by_logical.get(head.logical_sink_id)
+            if output:
+                canonical_path = output["canonical_path"]
+                finalized_files = output["files"]
+                finalization_phase = output["phase"]
+                validation_scope = output["validation_scope"]
+            elif head.artifact_state in {"merged", "merge_blocked"}:
+                finalization_phase = "attention"
         elif head.artifact_state == "merged" and head.final_output_id:
             canonical_path = str(merged_path)
         elif len(components) == 1 and head.artifact_state == "not_required":
@@ -433,13 +439,10 @@ def _sink_outputs(session_id: int) -> dict[tuple[object, object], dict[str, obje
             "final_output_id": head.final_output_id,
             "finalized_at": head.finalized_at,
             "finalization_attempts": head.finalizer_fence_token or 0,
-            "verified": bool((canonical_path or finalized_files) and head.final_output_id),
-            "finalization_phase": (
-                "ready" if (canonical_path or finalized_files) and head.finalization_required
-                else "attention" if head.finalization_required
-                and head.artifact_state in {"merged", "merge_blocked"}
-                else head.finalization_phase
+            "verified": finalization_phase == "ready" if head.finalization_required else bool(
+                (canonical_path or finalized_files) and head.final_output_id
             ),
+            "finalization_phase": finalization_phase,
             "finalization_details": head.finalization_details,
             "component_count": len(components),
             "recovery_count": max(len(components) - 1, 0),
@@ -532,6 +535,7 @@ def _sink_status_view(
     session_id: int,
     latest: BackendEvent | None,
     incidents: list[Incident],
+    completion_outputs: list[dict],
 ) -> list[dict[str, object]]:
     """Per-sink status, keyed by ``(source_id, sink_id)`` — separate from source health.
 
@@ -545,7 +549,7 @@ def _sink_status_view(
     """
     live = _live_sinks(latest)
     open_incidents = _open_sink_incidents(incidents)
-    outputs = _sink_outputs(session_id)
+    outputs = _sink_outputs(session_id, completion_outputs)
 
     last_update = latest.received_at if latest is not None else None
     identities = set(live) | set(open_incidents) | set(outputs)
@@ -658,15 +662,16 @@ def detail(
     )
     runtimes = _runtimes.list_for_session(session_id)
     incidents = _incidents.list_for_session(session_id)
+    completion = session_completion.describe(session_id)
     try:
-        sinks = _sink_status_view(session_id, latest, incidents)
+        sinks = _sink_status_view(session_id, latest, incidents, (completion or {}).get("outputs", []))
     except Exception:
         # Failure handling: never let per-sink aggregation break the rest of
         # the session response.
         sinks = []
     return {
         "session": session,
-        "completion": session_completion.describe(session_id),
+        "completion": completion,
         "health": _health_value(session, live_health),
         "phase": _phase_value(phase_report),
         "latest_report": _latest_report(

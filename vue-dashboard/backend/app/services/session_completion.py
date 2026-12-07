@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-from collections import defaultdict
+from collections import Counter, defaultdict
 from pathlib import Path
+from typing import NamedTuple
 
 from sqlalchemy.dialects.sqlite import insert
 
@@ -12,10 +13,10 @@ from app.domain.enums import RuntimeOwnershipState
 from app.domain.errors import CommandInFlight, SessionNotFound
 from app.models.operation import Operation
 from app.models.output_file import OutputFile
-from app.models.runtime_manifest import RuntimeManifest
 from app.models.runtime_ownership import RuntimeOwnership
 from app.models.session import Session
 from app.models.session_finalization import RecordingAdmission
+from app.repositories.sessions import session_device_flows
 
 FILE_TYPES = frozenset({"pvfs", "edf", "csv"})
 
@@ -24,20 +25,27 @@ def _file_version(stat) -> tuple:
     return (stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns)
 
 
-def artifact_is_current(row: OutputFile) -> bool:
+def artifact_is_current(row: OutputFile, components: list[dict] | None = None) -> bool:
     """Check that the published file still has the version verified by the worker."""
     try:
+        if not row.verification_sha256:
+            return False
         files = (row.finalization_details or {}).get("files")
-        if files:
-            return bool(row.verification_sha256) and all(
+        if files is not None:
+            represented = [output_id for entry in files for output_id in entry["output_ids"]]
+            if not represented or len(set(represented)) != len(represented):
+                return False
+            if components is not None and set(represented) != {c["output_id"] for c in components}:
+                return False
+            return all(
                 item.get("sha256") and tuple(item.get("artifact_version", []))
                 == _file_version(Path(item["path"]).stat()) for item in files
             )
         version = _file_version(Path(row.canonical_path).stat())
         # The bounded finalizer hashes bytes; status only checks its immutable file version.
         expected = (row.finalization_details or {}).get("artifact_version")
-        return bool(row.verification_sha256 and expected and tuple(expected) == version)
-    except (OSError, TypeError, ValueError):
+        return bool(expected and tuple(expected) == version)
+    except (AttributeError, KeyError, OSError, TypeError, ValueError):
         return False
 
 
@@ -48,18 +56,8 @@ def lock_admission() -> None:
 
 
 def _configured_sinks(session: Session) -> list[dict]:
-    manifest = db.session.scalar(
-        db.select(RuntimeManifest)
-        .where(
-            RuntimeManifest.session_id == session.id,
-        )
-        .order_by(RuntimeManifest.id.desc())
-    )
-    flows = (
-        (manifest.content or {}).get("device_flows", []) if manifest else session.device_flows or []
-    )
     result = []
-    for flow_index, flow in enumerate(flows):
+    for flow_index, flow in enumerate(session_device_flows(session)):
         for sink_index, sink in enumerate(flow.get("sinks", [])):
             kind = str(sink.get("type", sink.get("sink_type", "")))
             if kind in FILE_TYPES:
@@ -256,6 +254,199 @@ def _freeze_released_recordings(session: Session, evidence: dict) -> None:
     )
 
 
+def _published_catalog_files(head: OutputFile, inventory: dict) -> dict:
+    details = head.finalization_details or {}
+    if (
+        head.sink_type != "pvfs" or not isinstance(details, dict)
+        or details.get("validation_scope") != "catalog"
+        or not isinstance(details.get("components"), list)
+        or not isinstance(details.get("files"), list)
+    ):
+        return {}
+    components = {
+        entry["output_id"]: entry for entry in details["components"]
+        if isinstance(entry, dict) and isinstance(entry.get("output_id"), str)
+    }
+    sources = {
+        entry["output_id"]: entry["path"] for entry in inventory.get("components") or []
+        if isinstance(entry, dict) and isinstance(entry.get("output_id"), str)
+        and isinstance(entry.get("path"), str)
+    }
+    previous = {}
+    legacy_directory = Path(head.path).parent / f".final-{head.finalization_id}"
+    for entry in details["files"]:
+        if not isinstance(entry, dict):
+            continue
+        ids = entry.get("output_ids", [])
+        if (
+            not isinstance(ids, list) or len(ids) != 1 or not isinstance(ids[0], str)
+            or ids[0] not in components or ids[0] not in sources
+        ):
+            continue
+        output_id = ids[0]
+        component = components[output_id]
+        path = entry.get("path")
+        if not isinstance(path, str) or not path or not isinstance(entry.get("sha256"), str):
+            continue
+        original = Path(path) == Path(sources[output_id]).absolute()
+        if not original and Path(path).parent == legacy_directory:
+            continue
+        if not original and component.get("verified_path") != path:
+            continue
+        previous[output_id] = {
+            "path": path,
+            "sha256": entry["sha256"],
+            "original": original or component.get("status") == "catalog_present",
+            "component": component,
+            "output_warnings": details.get("warnings", []),
+        }
+    return previous
+
+
+def _catalog_metadata_changed(head: OutputFile, inventory: dict) -> bool:
+    if head.sink_type != "pvfs" or head.artifact_state != "merged":
+        return False
+    previous = _published_catalog_files(head, inventory)
+    if (
+        not previous or len(previous) != len(inventory["components"])
+        or len(previous) != len(head.finalization_details["files"])
+    ):
+        return False
+    changed = False
+    try:
+        for entry in head.finalization_details["files"]:
+            version = entry.get("artifact_version") or []
+            current = _file_version(Path(entry["path"]).stat())
+            if not isinstance(version, list) or len(version) != 4 or current[2] != version[2]:
+                return False
+            changed |= current != tuple(version)
+    except (OSError, ValueError):
+        return False
+    return changed
+
+
+def _legacy_publication_paths(head: OutputFile) -> list[Path]:
+    if head.sink_type != "pvfs" or not head.finalization_id:
+        return []
+    details = head.finalization_details or {}
+    if not isinstance(details, dict):
+        return []
+    directory = Path(head.path).parent / f".final-{head.finalization_id}"
+    files = details.get("files")
+    if not files:
+        if head.canonical_path and Path(head.canonical_path) == directory / "recording.pvfs":
+            return [Path(head.canonical_path)]
+        return []
+    if not isinstance(files, list):
+        return []
+    paths = [
+        Path(entry["path"]) for entry in files
+        if isinstance(entry, dict) and isinstance(entry.get("path"), str)
+    ]
+    return paths if any(path.parent == directory for path in paths) else []
+
+
+def _valid_sha256(value) -> bool:
+    return (
+        isinstance(value, str) and len(value) == 64 and all(c in "0123456789abcdef" for c in value)
+    )
+
+
+def _legacy_original_proof(head: OutputFile, inventory: dict) -> dict:
+    sources = inventory.get("components") or []
+    details = head.finalization_details
+    receipts = details.get("components")
+    if not sources or not isinstance(receipts, list) or len(receipts) != len(sources):
+        return {}
+    files = details.get("files")
+    canonical = not files
+    if canonical:
+        if len(sources) != 1:
+            return {}
+        files = [{"output_ids": [head.output_id], "sha256": head.verification_sha256}]
+    elif details.get("validation_scope") != "catalog" or len(files) != len(sources):
+        return {}
+    directory = Path(head.path).parent / f".final-{head.finalization_id}"
+    previous = {}
+    for source, receipt, entry in zip(sources, receipts, files, strict=True):
+        if not all(isinstance(row, dict) for row in (source, receipt, entry)):
+            return {}
+        output_id = source.get("output_id")
+        digest = receipt.get("source_sha256")
+        if (
+            not isinstance(output_id, str) or not isinstance(source.get("path"), str)
+            or receipt.get("output_id") != output_id or entry.get("output_ids") != [output_id]
+            or not _valid_sha256(digest) or not _valid_sha256(entry.get("sha256"))
+            or entry["sha256"] != receipt.get("verified_sha256")
+        ):
+            return {}
+        if canonical:
+            if receipt.get("status") != "no_repair_needed" or digest != head.verification_sha256:
+                return {}
+        else:
+            expected = directory / f"segment-{source.get('segment_index')}.pvfs"
+            if (
+                not isinstance(entry.get("path"), str) or Path(entry["path"]) != expected
+                or receipt.get("status") not in {"catalog_present", "catalog_attached"}
+                or (receipt["status"] == "catalog_present" and digest != entry["sha256"])
+            ):
+                return {}
+        for group in (details.get("warnings", []), receipt.get("warnings", [])):
+            if not isinstance(group, list) or any(not isinstance(w, str) for w in group):
+                return {}
+        previous[output_id] = {
+            "path": source["path"], "sha256": digest, "original": True,
+            "component": receipt, "verify_source": True,
+            "output_warnings": details.get("warnings", []),
+        }
+    return previous
+
+
+def _needs_automatic_recheck(head: OutputFile, inventory: dict) -> bool:
+    if head.artifact_state != "merged":
+        return False
+    old_paths = _legacy_publication_paths(head)
+    if old_paths:
+        try:
+            return (
+                any(not path.exists() for path in old_paths)
+                and bool(_legacy_original_proof(head, inventory))
+                and all(Path(c["path"]).is_file() for c in inventory["components"])
+            )
+        except (OSError, ValueError):
+            return False
+    return _catalog_metadata_changed(head, inventory)
+
+
+def _queue_recheck(head: OutputFile, inventory: dict, *, automatic: bool = False) -> None:
+    details = dict(head.finalization_details or {})
+    if head.artifact_state == "merged":
+        if _legacy_publication_paths(head):
+            previous = _legacy_original_proof(head, inventory)
+            if not previous:
+                return
+        else:
+            previous = _published_catalog_files(head, inventory)
+        if previous:
+            details["previous_catalog_files"] = previous
+    details["manual_retry_after_token"] = head.finalizer_fence_token or 0
+    if details.get("previous_catalog_files"):
+        details["verify_published_only"] = automatic
+    db.session.execute(
+        db.update(OutputFile)
+        .where(
+            OutputFile.id == head.id,
+            OutputFile.artifact_state == head.artifact_state,
+            OutputFile.finalizer_fence_token == head.finalizer_fence_token,
+        )
+        .values(
+            artifact_state="merge_pending",
+            finalization_phase="queued",
+            finalization_details=details,
+        )
+    )
+
+
 def _schedule(record: Session) -> None:
     operation = _accepted_release_operation(record)
     if operation is None or _inventory_problem(record, operation):
@@ -268,7 +459,11 @@ def _schedule(record: Session) -> None:
                 OutputFile.logical_sink_id == item["logical_sink_id"], OutputFile.segment_index == 0
             )
         )
-        if head is None or head.finalization_required:
+        if head is None:
+            continue
+        if head.finalization_required:
+            if _needs_automatic_recheck(head, item) and output_is_released(head.logical_sink_id):
+                _queue_recheck(head, item, automatic=True)
             continue
         head.finalization_required = True
         head.finalization_phase = "queued"
@@ -322,6 +517,69 @@ def describe(session_id: int) -> dict | None:
     return describe_session(session) if session else None
 
 
+class _OutputStatus(NamedTuple):
+    phase: str
+    problem: str | None = None
+    retryable: bool = False
+
+
+def _output_head(session_id: int, item: dict) -> OutputFile | None:
+    logical = item.get("logical_sink_id")
+    if not logical:
+        return None
+    return db.session.scalar(
+        db.select(OutputFile).where(
+            OutputFile.session_id == session_id, OutputFile.logical_sink_id == logical, OutputFile.segment_index == 0
+        )
+        .execution_options(populate_existing=True)
+    )
+
+
+def _output_status(row: OutputFile | None, item: dict) -> _OutputStatus:
+    if item.get("problem"):
+        if (
+            not item.get("logical_sink_id") and not item.get("components")
+            and item.get("sink_type") in FILE_TYPES and item.get("sink_id") and item.get("device_id")
+        ):
+            return _OutputStatus(
+                "attention", f"Required {item['sink_type'].upper()} recording is missing. No output was registered."
+            )
+        return _OutputStatus("attention", item["problem"])
+    if row is None or not output_is_released(row.logical_sink_id):
+        return _OutputStatus("attention", "Recording inventory changed after device release")
+
+    details = row.finalization_details or {}
+    if row.artifact_state == "merged":
+        if artifact_is_current(row, item["components"]):
+            return _OutputStatus("ready")
+        if _needs_automatic_recheck(row, item):
+            return _OutputStatus("verifying")
+        if _legacy_publication_paths(row) and not _legacy_original_proof(row, item):
+            return _OutputStatus("attention", "The previously published recording is missing or changed. "
+                                 "The saved component evidence cannot verify a replacement.")
+        if row.verification_sha256 and (row.canonical_path or details.get("files")):
+            problem = "The verified recording file is missing or its contents changed"
+        else:
+            problem = "Recording finalization is missing its publication evidence"
+    elif row.artifact_state == "merge_blocked" or (row.artifact_state == "merge_failed" and not row.finalization_phase):
+        error = details.get("error") or {}
+        problem = error.get("message") if isinstance(error, dict) else str(error)
+        problem = problem or "Recording finalization needs attention"
+    else:
+        return _OutputStatus(row.finalization_phase if row.finalization_phase in {
+            "recovering", "merging", "verifying", "retry_wait",
+        } else "queued")
+
+    for component in item["components"]:
+        try:
+            if Path(component["path"]).is_file():
+                continue
+        except (OSError, ValueError, TypeError):
+            pass
+        return _OutputStatus("attention", f"{problem}. Restore the registered source file to retry: {component['path']}")
+    return _OutputStatus("attention", problem, retryable=True)
+
+
 def describe_session(record: Session) -> dict | None:
     """Project recording readiness from durable release and verified artifacts."""
     if record.id is not None:
@@ -353,50 +611,26 @@ def describe_session(record: Session) -> dict | None:
         blockers.append(_issue("recording_inventory_unconfirmed", inventory_problem))
     verified_components = 0
     phases = []
+    nicknames = {
+        flow.get("device_id") or flow.get("source_id"): flow["nickname"]
+        for flow in session_device_flows(record)
+        if (flow.get("device_id") or flow.get("source_id")) and flow.get("nickname")
+    }
+    nickname_counts = Counter(nicknames.values())
     for item in record.recording_inventory or []:
         logical = item.get("logical_sink_id")
-        row = (
-            db.session.scalar(
-                db.select(OutputFile).where(
-                    OutputFile.logical_sink_id == logical, OutputFile.segment_index == 0
-                )
-            )
-            if logical
-            else None
-        )
-        problem = item.get("problem")
-        if not problem and not output_is_released(logical):
-            problem = "Recording inventory changed after device release"
+        device_id = item.get("device_id")
+        identity = {"logical_sink_id": logical, "device_id": device_id}
+        nickname = nicknames.get(device_id)
+        if nickname and nickname_counts[nickname] == 1:
+            identity["device_label"] = nickname
+        row = _output_head(record.id, item)
+        status = _output_status(row, item)
+        phase, problem = status.phase, status.problem
+        ready = phase == "ready"
         details = (row.finalization_details or {}) if row else {}
-        ready = bool(
-            row
-            and row.artifact_state == "merged"
-            and (row.canonical_path or details.get("files"))
-            and row.verification_sha256
-            and not problem
-        )
-        if ready and not artifact_is_current(row):
-            ready, problem = False, "The verified recording file is missing or its contents changed"
-        if (
-            row
-            and (
-                row.artifact_state == "merge_blocked"
-                or (row.artifact_state == "merge_failed" and not row.finalization_phase)
-            )
-            and not problem
-        ):
-            error = details.get("error") or {}
-            problem = error.get("message") if isinstance(error, dict) else str(error)
-            problem = problem or "Recording finalization needs attention"
         if problem:
-            blockers.append(_issue("recording_not_ready", problem, logical_sink_id=logical))
-        phase = (
-            "ready"
-            if ready
-            else "attention"
-            if problem
-            else (row.finalization_phase if row else None) or "queued"
-        )
+            blockers.append(_issue("recording_not_ready", problem, **identity))
         phases.append(phase)
         verified = (
             len(item.get("components", []))
@@ -409,7 +643,7 @@ def describe_session(record: Session) -> dict | None:
         )
         verified_components += min(verified, len(item.get("components", [])))
         warnings.extend(
-            w if isinstance(w, dict) else _issue("recording_warning", str(w))
+            {**identity, **w} if isinstance(w, dict) else _issue("recording_warning", str(w), **identity)
             for w in details.get("warnings", [])
         )
         if logical:
@@ -423,7 +657,7 @@ def describe_session(record: Session) -> dict | None:
                     _issue(
                         "recording_loss",
                         "The recording retains known missing data.",
-                        logical_sink_id=logical,
+                        **identity,
                         sample_loss=sample_loss,
                         byte_loss=byte_loss,
                     )
@@ -434,6 +668,7 @@ def describe_session(record: Session) -> dict | None:
                 "sink_type": item.get("sink_type"),
                 "phase": phase,
                 "ready": ready,
+                "retryable": status.retryable,
                 "canonical_path": row.canonical_path if ready else None,
                 "files": details.get("files", []) if ready else [],
                 "validation_scope": details.get("validation_scope"),
@@ -472,7 +707,7 @@ def describe_session(record: Session) -> dict | None:
         "warnings": warnings,
         "blockers": blockers,
         "outputs": outputs,
-        "retryable": bool(blockers and release_confirmed and not inventory_problem),
+        "retryable": any(out["retryable"] for out in outputs),
         "start_blocked": phase != "ready",
     }
 
@@ -510,23 +745,9 @@ def retry(session_id: int) -> dict:
         if _inventory_problem(record, operation):
             raise CommandInFlight(session_id, code="recording_inventory_unconfirmed")
         for item in record.recording_inventory:
-            logical = item.get("logical_sink_id")
-            if not logical or item.get("problem"):
-                continue
-            head = db.session.scalar(
-                db.select(OutputFile).where(
-                    OutputFile.logical_sink_id == logical, OutputFile.segment_index == 0
-                )
-            )
-            if head and (
-                head.artifact_state in {"merge_failed", "merge_blocked"}
-                or (head.artifact_state == "merged" and not artifact_is_current(head))
-            ):
-                head.artifact_state = "merge_pending"
-                head.finalization_phase = "queued"
-                details = dict(head.finalization_details or {})
-                details["manual_retry_after_token"] = head.finalizer_fence_token or 0
-                head.finalization_details = details
+            head = _output_head(record.id, item)
+            if head is not None and _output_status(head, item).retryable:
+                _queue_recheck(head, item)
     return describe(session_id)
 
 

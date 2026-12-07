@@ -5,7 +5,20 @@ from app.database import db, transaction
 from app.domain.enums import DeviceClaimState, PolicyMode, SessionStatus
 from app.models.device_config import DeviceConfig
 from app.models.operation import Operation
+from app.models.runtime_manifest import RuntimeManifest
 from app.models.session import Session
+
+
+def session_device_flows(session: Session) -> list[dict]:
+    manifest = db.session.scalar(
+        db.select(RuntimeManifest)
+        .where(RuntimeManifest.session_id == session.id)
+        .order_by(RuntimeManifest.id.desc())
+        .limit(1)
+    )
+    if manifest is not None:
+        return (manifest.content or {}).get("device_flows", [])
+    return session.device_flows or []
 
 
 def default_session_name(session_id: int) -> str:

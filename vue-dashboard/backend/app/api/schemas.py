@@ -11,7 +11,7 @@ business rules live in the service layer.
 
 from datetime import UTC, datetime
 
-from marshmallow import Schema, ValidationError, fields, validate, validates_schema
+from marshmallow import Schema, ValidationError, fields, post_dump, validate, validates_schema
 
 from app.domain.duration import validate_duration_seconds
 from app.domain.scheduling import DEFAULT_DEVICE_GRACE_SECONDS, validate_device_grace_seconds
@@ -1144,10 +1144,14 @@ class SinkStatusSchema(Schema):
     output = fields.Nested(SinkOutputStateSchema, allow_none=True)
 
 
+class StatusSessionSchema(SessionSchema):
+    completion = fields.Nested(SessionCompletionSchema, dump_only=True, allow_none=True)
+
+
 class SessionStatusSnapshotSchema(Schema):
     """Richer-than-``GET /sessions/<id>`` aggregate detail snapshot (6g)."""
 
-    session = fields.Nested(SessionSchema)
+    session = fields.Nested(StatusSessionSchema)
     completion = fields.Nested(SessionCompletionSchema, allow_none=True)
     health = fields.String(allow_none=True)
     phase = fields.String(allow_none=True)
@@ -1176,6 +1180,12 @@ class SessionStatusSnapshotSchema(Schema):
     last_report_at = fields.DateTime(allow_none=True)
     outbox_health = fields.String()
     telemetry_diagnostics = fields.Raw(allow_none=True)
+
+    @post_dump
+    def include_session_completion(self, snapshot, **kwargs):
+        if "session" in snapshot and "completion" in snapshot:
+            snapshot["session"]["completion"] = snapshot["completion"]
+        return snapshot
 
 
 class DiscoveredDeviceSchema(Schema):

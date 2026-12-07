@@ -486,6 +486,7 @@ def test_preference_freezes_and_all_published_files_are_checked(
             interrupted = paths[1].with_suffix(f".repaired.{head.finalization_id}.partial.pvfs")
             interrupted.write_bytes(b"incomplete previous attempt")
             monkeypatch.setattr(os, publish_operation, original_publish)
+            assert completion["retryable"] is False
             assert head.finalization_phase == "retry_wait"
             outcome = coordinator.finalize_once(
                 finalize_pvfs_output, worker_id="retry", logical_sink_id="logical"
@@ -523,7 +524,37 @@ def test_preference_freezes_and_all_published_files_are_checked(
         assert all(Path(item["path"]).is_file() for item in output["files"])
         status = session_status._sink_outputs(session.id)[("device", "sink")]
         assert status["finalization_phase"] == "ready" and len(status["files"]) == 2
+        head = coordinator.repository.get_head("logical")
+        complete_details = head.finalization_details
+        head.finalization_details = {**complete_details, "files": output["files"][:1]}
+        db.session.commit()
+        incomplete = session_completion.describe(session.id)
+        assert incomplete["phase"] == "attention" and incomplete["outputs_ready"] == 0
+        assert not session_status._sink_outputs(session.id)[("device", "sink")]["verified"]
+        old_directory = tmp_path / f".final-{head.finalization_id}"
+        head.finalization_details = {
+            **complete_details,
+            "files": [
+                {**entry, "path": str(old_directory / f"segment-{i}.pvfs")}
+                for i, entry in enumerate(output["files"])
+            ],
+        }
+        db.session.commit()
+        assert session_completion.describe(session.id)["outputs_ready"] == 0
+        session_completion.reconcile_pending()
+        assert session_completion.describe(session.id)["phase"] == "recovering"
+        outcome = coordinator.finalize_once(
+            finalize_pvfs_output, worker_id="upgrade", logical_sink_id="logical"
+        )
+        assert outcome.action == "merged", outcome
+        session_completion.reconcile_pending()
+        ready = session_completion.describe(session.id)
+        assert ready["phase"] == "ready"
+        assert [Path(entry["path"]) for entry in ready["outputs"][0]["files"]] == paths
+        assert set(tmp_path.rglob("*.pvfs")) == set(paths)
+        assert [digest(path) for path in paths] == originals
         Path(output["files"][1]["path"]).unlink()
+        session_completion.reconcile_pending()
         assert session_completion.describe(session.id)["phase"] == "attention"
 
 
