@@ -4,14 +4,17 @@ from __future__ import annotations
 
 import contextlib
 import ctypes
+import errno
 import hashlib
 import math
 import os
+import signal
 import sqlite3
 import struct
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
-from app.finalizer_process.attempt import artifact_version, report_work
+from app.finalizer_process.attempt import artifact_version, hash_stream, report_work
 
 COPY_BYTES = 1024 * 1024
 DB_NAMES = ("experiment.db3", "experiment_backup.db3")
@@ -21,7 +24,34 @@ DB_NAMES = ("experiment.db3", "experiment_backup.db3")
 def closed_file_read(path, *, shared=False):
     """Exclude writers, allowing fellow catalog readers when requested."""
     if os.name != "nt":
-        raise RuntimeError("PVFS finalization requires Windows exclusive file sharing checks")
+        import fcntl
+
+        with open(path, "rb") as stream:
+            fd = stream.fileno()
+            if not hasattr(fcntl, "F_SETLEASE"):
+                raise OSError("PVFS finalization requires filesystem read leases")
+            # A competing open requests a lease break. Reject that snapshot before publication.
+            fcntl.fcntl(fd, fcntl.F_SETSIG, signal.SIGURG)
+            try:
+                fcntl.fcntl(fd, fcntl.F_SETLEASE, fcntl.F_RDLCK)
+            except BlockingIOError as exc:
+                raise PermissionError(f"PVFS file is open for writing: {path}") from exc
+            except OSError as exc:
+                if exc.errno in (errno.EINVAL, errno.EOPNOTSUPP):
+                    raise OSError(
+                        f"PVFS needs filesystem read leases. Use a Linux volume for {path}"
+                    ) from exc
+                raise
+            before = os.fstat(fd)
+            yield stream
+            after = os.stat(path)
+            if (
+                fcntl.fcntl(fd, fcntl.F_GETLEASE) != fcntl.F_RDLCK
+                or not os.path.samestat(before, after)
+                or before.st_ctime_ns != after.st_ctime_ns
+            ):
+                raise OSError(f"PVFS file changed during inspection: {path}")
+        return
     import msvcrt
 
     kernel = ctypes.WinDLL("kernel32", use_last_error=True)
@@ -45,31 +75,6 @@ def closed_file_read(path, *, shared=False):
         yield stream
 
 
-def file_digest(path):
-    before = artifact_version(path)
-    result = hashlib.sha256()
-    with open(path, "rb") as source:
-        while block := source.read(COPY_BYTES):
-            result.update(block)
-            report_work()
-    if artifact_version(path) != before:
-        raise ValueError("Catalog output changed while fingerprinting")
-    return result.hexdigest()
-
-
-def copy_source(source, target):
-    """Preserve a closed source while excluding concurrent writers."""
-    result = hashlib.sha256()
-    with closed_file_read(source) as stream, open(target, "xb") as out:
-        while block := stream.read(COPY_BYTES):
-            out.write(block)
-            result.update(block)
-            report_work()
-        out.flush()
-        os.fsync(out.fileno())
-    return result.hexdigest()
-
-
 def _snapshot(source, directory):
     directory.mkdir()
     paths = [source] + [
@@ -81,16 +86,16 @@ def _snapshot(source, directory):
         streams = [
             (path, stack.enter_context(closed_file_read(path, shared=True))) for path in paths
         ]
-        if any(
-            Path(str(source) + suffix).exists() and Path(str(source) + suffix) not in paths
-            for suffix in ("-wal", "-shm", "-journal")
-        ):
-            raise ValueError("SQLite sidecar appeared while taking the catalog snapshot")
         for path, stream in streams:
             with (directory / path.name).open("xb") as out:
                 while block := stream.read(COPY_BYTES):
                     out.write(block)
                     report_work()
+        if any(
+            Path(str(source) + suffix).exists() != (Path(str(source) + suffix) in paths)
+            for suffix in ("-wal", "-shm", "-journal")
+        ):
+            raise OSError("SQLite sidecars changed while taking the catalog snapshot")
     working = directory / source.name
     snapshot = directory / "snapshot.sqlite"
     last_remaining = None
@@ -231,69 +236,98 @@ def _replace(vfs, name, database):
         handle.close()
 
 
-def attach_catalog(source, target, work):
-    """Publishable catalog attachment on one copy, leaving recorded sample members untouched."""
+def prepare_catalog(source, repair_path):
     from pvfs_tools.Core.pvfs_binding import PvfsFile
 
-    from app.output.pvfs_merger import open_pvfs_reader
+    source = Path(source).resolve()
+    with closed_file_read(source, shared=True) as stream, TemporaryDirectory() as scratch:
+        work = Path(scratch)
+        with contextlib.closing(PvfsFile.open(str(source), read_only=True)) as vfs:
+            physical, embedded = _inspect_embedded(vfs, work)
 
-    source, target, work = Path(source).resolve(), Path(target).resolve(), Path(work).resolve()
-    work.mkdir(parents=True)
-    source_hash = copy_source(source, target)
-    report_work(force=True)
-    vfs = PvfsFile.open(str(target))
-    try:
-        names = list(vfs.get_file_list())
-        if len(names) != len(set(names)):
-            raise ValueError("PVFS member names are duplicated")
-        physical = _headers(vfs, set(names))
-        embedded = []
-        for name in DB_NAMES:
-            if name in names:
-                path = work / name
-                _member_to_file(vfs, name, path)
-                try:
-                    catalog = _catalog(path)
-                    if _matches(catalog, physical):
-                        embedded.append((path, catalog))
-                except (sqlite3.Error, ValueError, KeyError, TypeError):
-                    pass
-        candidates = embedded
-        if not candidates:
-            candidates = []
-            for number, path in enumerate(sorted(source.parent.glob("*.db3"))):
-                report_work(force=True)
-                try:
-                    snapshot = _snapshot(path, work / f"db-{number}")
-                    catalog = _catalog(snapshot)
-                    if _matches(catalog, physical):
-                        candidates.append((snapshot, catalog))
-                except (sqlite3.Error, ValueError, KeyError, TypeError):
-                    continue
+        candidates = embedded or _matching_sidecars(source, work, physical)
         if not candidates:
             raise ValueError(
                 "No readable catalog matches this recording's channels, rates, and start times"
             )
-        different_catalogs = len({catalog["contents_sha256"] for _, catalog in candidates}) > 1
-        if not embedded and different_catalogs:
+        different = len({catalog["contents_sha256"] for _, _, catalog in candidates}) > 1
+        if not embedded and different:
             raise ValueError(
                 "Matching catalogs disagree; attachment requires an unambiguous database"
             )
-        selected, catalog = candidates[0]
-        changed = len(embedded) != len(DB_NAMES)
-        if changed:
-            for name in DB_NAMES:
-                _replace(vfs, name, selected)
-            for name in DB_NAMES:
-                actual = work / (name + ".attached")
-                _member_to_file(vfs, name, actual)
-                if _catalog(actual)["contents_sha256"] != catalog["contents_sha256"]:
-                    raise ValueError("Embedded catalog differs after attachment")
-    finally:
-        vfs.close()
-    report_work(force=True)
+
+        origin, selected, catalog = candidates[0]
+        repair = len(embedded) != len(DB_NAMES)
+        path = repair_path if repair else source
+        if repair:
+            with repair_path.open("xb") as out:
+                source_hash = hash_stream(stream, out)
+            with contextlib.closing(PvfsFile.open(str(repair_path))) as vfs:
+                for name in DB_NAMES:
+                    _replace(vfs, name, selected)
+                    actual = work / (name + ".attached")
+                    _member_to_file(vfs, name, actual)
+                    if _catalog(actual)["contents_sha256"] != catalog["contents_sha256"]:
+                        raise ValueError("Embedded catalog differs after attachment")
+            with repair_path.open("r+b") as out:
+                os.fsync(out.fileno())
+        with closed_file_read(path, shared=True) as verified:
+            _verify_reader(path, catalog)
+            digest = hash_stream(verified)
+            version = tuple(artifact_version(path))
+        return path, digest, version, {
+            "status": "catalog_attached" if repair else "catalog_present",
+            "source_sha256": source_hash if repair else digest,
+            "selected_catalog": str(origin),
+            "catalog_sha256": catalog["contents_sha256"],
+            "warnings": (
+                ["The embedded backup differs from the primary catalog. Both were preserved."]
+                if different else []
+            ),
+            "channels": sorted(row["name"] for row in catalog["channels"]),
+            "channel_ranges": {r["name"]: physical[r["filename"]] for r in catalog["channels"]},
+            "validation_scope": "catalog",
+        }
+
+
+def _inspect_embedded(vfs, work):
+    names = list(vfs.get_file_list())
+    if len(names) != len(set(names)):
+        raise ValueError("PVFS member names are duplicated")
+    physical = _headers(vfs, set(names))
+    embedded = []
+    for name in DB_NAMES:
+        if name in names:
+            path = work / name
+            _member_to_file(vfs, name, path)
+            try:
+                catalog = _catalog(path)
+                if _matches(catalog, physical):
+                    embedded.append((name, path, catalog))
+            except (sqlite3.Error, ValueError, KeyError, TypeError):
+                pass
+    return physical, embedded
+
+
+def _matching_sidecars(source, work, physical):
+    candidates = []
+    for number, path in enumerate(sorted(source.parent.glob("*.db3"))):
+        report_work(force=True)
+        try:
+            snapshot = _snapshot(path, work / f"db-{number}")
+            catalog = _catalog(snapshot)
+            if _matches(catalog, physical):
+                candidates.append((path, snapshot, catalog))
+        except (sqlite3.Error, ValueError, KeyError, TypeError):
+            continue
+    return candidates
+
+
+def _verify_reader(path, catalog):
+    from app.output.pvfs_merger import open_pvfs_reader
+
     expected = {row["name"]: row for row in catalog["channels"]}
-    with open_pvfs_reader(target, catalog_only=True) as reader:
+    with open_pvfs_reader(path, catalog_only=True) as reader:
         if set(reader.get_channel_names()) != set(expected):
             raise ValueError("PVFS reader exposes unexpected channels after attachment")
         for name, row in expected.items():
@@ -301,18 +335,3 @@ def attach_catalog(source, target, work):
             if info is None or info.unit != row.get("unit"):
                 raise ValueError("PVFS reader metadata differs after attachment")
             report_work()
-    with target.open("r+b") as artifact:
-        os.fsync(artifact.fileno())
-    return {
-        "status": "catalog_attached" if changed else "catalog_present",
-        "source_sha256": source_hash,
-        "selected_catalog": str(selected),
-        "catalog_sha256": catalog["contents_sha256"],
-        "warnings": (
-            ["The embedded backup differs from the primary catalog. Both were preserved."]
-            if different_catalogs else []
-        ),
-        "channels": sorted(expected),
-        "channel_ranges": {name: physical[row["filename"]] for name, row in expected.items()},
-        "validation_scope": "catalog",
-    }

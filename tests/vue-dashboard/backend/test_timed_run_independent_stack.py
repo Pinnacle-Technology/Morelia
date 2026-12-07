@@ -163,6 +163,37 @@ def test_real_process_duration_and_sample_bounds(stack, mode):
     )
     verify_recording(directory, final, detail, duration)
 
+@pytest.fixture
+def pvfs_stack(monkeypatch, request):
+    monkeypatch.setenv("TIMED_FIXTURE_FORMAT", "pvfs")
+    return request.getfixturevalue("stack")
+
+
+def test_pvfs_manual_stop_allows_another_recording(pvfs_stack):
+    base, directory, payload, _ = pvfs_stack
+    for number in (1, 2):
+        output = directory / f"recording-{number}.pvfs"
+        payload["assignments"][0]["sink_locations"][0]["sink_location"] = str(output)
+        payload.update(idempotency_key=f"pvfs-manual-{number}", execution={"mode": "immediate"})
+        code, session = request(base, "/api/v1/session-runs", payload)
+        assert code == 202, session
+        path = f'/api/v1/sessions/{session["id"]}'
+        wait_for(lambda: request(base, path)[1].get("started_at"), 30)
+        code, stopped = request(base, path + "/commands/stop", {})
+        assert code == 202, stopped
+
+        def completed():
+            detail = request(base, path)[1]
+            completion = detail.get("completion") or {}
+            return completion if completion.get("phase") == "ready" else None
+
+        completion = wait_for(completed, 45)
+        assert completion["outputs_ready"] == 1
+        published, = completion["outputs"][0]["files"]
+        assert Path(published["path"]) == output
+        assert hashlib.sha256(output.read_bytes()).hexdigest() == published["sha256"]
+
+
 def utc(value):
     return datetime.fromisoformat(value).replace(tzinfo=timezone.utc).timestamp()
 

@@ -89,10 +89,10 @@ def _success(request, directory, temporary, components, *, sample_count=None, ex
 
 
 def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
-    from app.finalizer_process.attempt import artifact_version
-    from app.output.pvfs_catalog import attach_catalog, file_digest
+    from app.finalizer_process.attempt import artifact_version, verified_digest
+    from app.output.pvfs_catalog import prepare_catalog
     from app.output.pvfs_merger import PvfsMergeError, _ordered_components, pvfs_staging_merger
-    from app.services.output_finalization import FinalizedFile
+    from app.services.output_finalization import FinalizedFile, pvfs_repair_paths
 
     if not request.finalization_required:
         return pvfs_staging_merger(request)
@@ -101,51 +101,52 @@ def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
         if request.pvfs_finalization_mode not in {"separate", "merge"}:
             raise ValueError("PVFS finalization mode must be separate or merge")
         ordered = _ordered_components(request)
-        directory = _directory(request)
+        combine = request.pvfs_finalization_mode == "merge" and len(ordered) > 1
         staged = []
         for component in ordered:
             report_progress("recovering", {"components": records, "validation_scope": "catalog"})
-            temporary = directory / f"segment-{component.segment_index}.partial.pvfs"
-            attached = attach_catalog(component.path, temporary,
-                                      directory / f"catalog-{component.segment_index}")
-            digest = file_digest(temporary)
-            if attached["status"] == "catalog_present" and digest != attached["source_sha256"]:
-                raise ValueError("The recording changed during catalog inspection")
+            repair, repaired_output = pvfs_repair_paths(component.path, request.finalization_id)
+            path, digest, version, attached = prepare_catalog(component.path, repair)
+            published = repaired_output if path == repair else path
+            warnings = _warnings(component) + attached["warnings"]
             record = {
                 **attached,
                 "output_id": component.output_id,
                 "source_path": component.path,
-                "verified_path": str(temporary),
                 "verified_sha256": digest,
-                "warnings": _warnings(component) + attached["warnings"],
+                "warnings": warnings,
             }
+            if not combine:
+                record["verified_path"] = str(published)
             records.append(record)
             staged.append(FinalizedFile(
-                (component.output_id,), str(temporary),
-                str(directory / f"segment-{component.segment_index}.pvfs"),
-                digest, tuple(artifact_version(temporary)),
+                (component.output_id,), str(path), str(published), digest, version,
             ))
         scope = "catalog"
-        warnings = [warning for record in records for warning in record["warnings"]]
-        if request.pvfs_finalization_mode == "merge" and len(staged) > 1:
+        warnings = [warning for record in records for warning in record.get("warnings", [])]
+        if combine:
             for previous, current in zip(records, records[1:], strict=False):
                 for name, channel in current["channel_ranges"].items():
                     before = previous["channel_ranges"].get(name)
                     if before is not None and channel["start"] <= before["end"]:
-                        raise ValueError("PVFS continuation components overlap or run backwards in time")
+                        raise ValueError(
+                            "PVFS continuation components overlap or run backwards in time"
+                        )
             report_progress("merging", {"components": records, "validation_scope": "samples"})
             merged = pvfs_staging_merger(replace(
                 request,
                 components=tuple(replace(component, path=item.temp_path)
                                  for component, item in zip(ordered, staged, strict=True)),
-                base_path=str(directory / "recording.pvfs"),
             ))
             if not merged.ok:
                 return replace(merged, details={**merged.details, "components": records})
-            digest = file_digest(merged.temp_path)
+            if any(tuple(artifact_version(item.temp_path)) != item.artifact_version
+                   for item in staged):
+                raise ValueError("PVFS component changed during merge")
+            digest, version = verified_digest(merged.temp_path)
+            published = Path(merged.published_path).with_suffix(f".{request.finalization_id}.pvfs")
             staged = [FinalizedFile(tuple(c.output_id for c in ordered), merged.temp_path,
-                                    str(directory / "recording.pvfs"), digest,
-                                    tuple(artifact_version(merged.temp_path)))]
+                                    str(published), digest, tuple(version))]
             warnings.extend(merged.details.get("warnings", []))
             scope = "samples"
         report_progress("verifying", {"components": records, "validation_scope": scope})
@@ -154,13 +155,14 @@ def finalize_pvfs_output(request: MergeRequest) -> MergeResult:
                   "validation_scope": scope} for item in staged]
         fingerprint = (staged[0].sha256 if len(staged) == 1 else
                        hashlib.sha256(json.dumps(files, sort_keys=True).encode()).hexdigest())
-        details = {"components": records, "files": files, "warnings": list(dict.fromkeys(warnings)),
-                   "validation_scope": scope, "pvfs_finalization_mode": request.pvfs_finalization_mode,
-                   "verification_sha256": fingerprint}
-        result = MergeResult(ok=True, temp_path=staged[0].temp_path,
+        details = {
+            "components": records, "files": files, "warnings": list(dict.fromkeys(warnings)),
+            "validation_scope": scope, "pvfs_finalization_mode": request.pvfs_finalization_mode,
+            "verification_sha256": fingerprint,
+        }
+        return MergeResult(ok=True, temp_path=staged[0].temp_path,
                              published_path=staged[0].published_path,
                              final_output_id=uuid.uuid4().hex, details=details, files=tuple(staged))
-        return result
     except (PvfsMergeError, ValueError, FileNotFoundError) as exc:
         return MergeResult(ok=False, reason=str(exc), retryable=False,
                            details={"components": records, "validation_scope": "catalog"})

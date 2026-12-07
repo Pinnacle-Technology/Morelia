@@ -62,6 +62,7 @@ import uuid
 import zlib
 from contextlib import contextmanager
 from pathlib import Path
+from tempfile import TemporaryDirectory
 
 from app.services.output_finalization import MergeRequest, MergeResult
 
@@ -427,39 +428,62 @@ def _channel_names(reader) -> tuple[str, ...]:
     return tuple(name for _, name in sorted(channels))
 
 
+def _load_catalog_in_scratch(reader, directory):
+    from pvfs_tools.Database.database import ExperimentDatabase
+    from pvfs_tools.Database.exceptions import DatabaseConnectionError
+
+    class ReaderDatabase(ExperimentDatabase):
+        def __init__(self, filename):
+            try:
+                super().__init__(filename=filename)
+            except DatabaseConnectionError:
+                self.close()
+                raise
+
+    members = set(reader._pvfs.get_file_list())
+    names = (
+        reader.EXPERIMENT_DB_FILENAME,
+        f"{reader.filename}.db3",
+        reader.EXPERIMENT_DB_BACKUP_FILENAME,
+    )
+    for index, name in enumerate(names):
+        if name not in members:
+            continue
+        catalog = str(directory / f"catalog-{index}.sqlite")
+        if reader._pvfs.extract(name, catalog) != 0:
+            continue
+        try:
+            reader._database = ReaderDatabase(catalog)
+        except DatabaseConnectionError:
+            continue
+        reader._temp_db_path = catalog
+        reader._owns_temp_db = True
+        return True
+    return False
+
+
 @contextmanager
 def open_pvfs_reader(path, *, catalog_only=False):
     """Open a PVFS recording without saving its catalog during reader cleanup."""
     from pvfs_tools.Core.pvfs_data_file import PvfsDataFile
 
     reader = PvfsDataFile(read_only=True)
-    if catalog_only:
-        # Names and units come from SQLite; opening channels loads every index entry.
-        reader._open_channels = lambda filename: True
-    # The installed close method saves the catalog even for read-only readers.
-    reader.flush = lambda synchronous=True: None
-    try:
-        if not reader.open(str(path)):
-            raise ValueError(f"PVFS recording is unreadable or corrupt: {path}")
-        yield reader
-    finally:
-        failures = []
-        for channel in reader._indexed_data_files.values():
-            if channel is not None:
-                try:
-                    channel.close()
-                except Exception as exc:
-                    failures.append(exc)
-        container = reader._pvfs
+    with TemporaryDirectory() as scratch:
+        reader._load_database = lambda: _load_catalog_in_scratch(reader, Path(scratch))
+        if catalog_only:
+            # Names and units come from SQLite; opening channels loads every index entry.
+            reader._open_channels = lambda filename: True
         try:
-            if reader.close() is not True:
-                failures.append(ValueError(f"PVFS reader close failed: {path}"))
-            elif container is not None and container._wrapper is not None:
-                failures.append(ValueError(f"PVFS native container remained open: {path}"))
-        except Exception as exc:
-            failures.append(exc)
-        if failures:
-            raise ExceptionGroup("PVFS reader cleanup failed", failures)
+            if not reader.open(str(path)):
+                raise ValueError(f"PVFS recording is unreadable or corrupt: {path}")
+            yield reader
+        finally:
+            container = reader._pvfs
+            try:
+                if not reader.close() or (container is not None and container.is_open):
+                    raise ValueError(f"PVFS reader close failed: {path}")
+            except Exception as exc:
+                raise ExceptionGroup("PVFS reader cleanup failed", [exc]) from exc
 
 
 def _exact(handle, offset: int, size: int) -> bytes:

@@ -61,7 +61,7 @@ edf = [
 pvfs = [
     # `pvfs_tools` is imported; the distribution is published as `pypvfs` and
     # bundles the native PVFS library. Windows/Linux only.
-    "pypvfs>=1.0.6,<2.0",
+    "pypvfs>=1.0.8,<2.0",
 ]
 influx = [
     "influxdb-client>=1.50,<2.0",

@@ -1147,7 +1147,7 @@ class ManagedPvfsSink:
             f".{container_path.name}.verify-{uuid4().hex}.db3"
         )
         try:
-            pvfs_file = PvfsFile.open(str(container_path))
+            pvfs_file = PvfsFile.open(str(container_path), read_only=True)
             embedded_files = set(pvfs_file.get_file_list())
             if "experiment.db3" not in embedded_files:
                 raise ManagedPvfsSinkError("embedded experiment.db3 is missing")

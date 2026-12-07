@@ -2,6 +2,9 @@ from __future__ import annotations
 
 import hashlib
 import math
+import tempfile
+from contextlib import closing
+from pathlib import Path
 
 import pytest
 from app.output.pvfs_merger import open_pvfs_reader, read_channel_samples
@@ -70,7 +73,7 @@ def test_reads_exact_native_samples(
     path = tmp_path / "source.pvfs"
     _record(path, blocks, rate=rate, checkpoint=checkpoint)
     before = hashlib.sha256(path.read_bytes()).hexdigest()
-    reader = PvfsDataFile()
+    reader = PvfsDataFile(read_only=True)
     assert reader.open(str(path))
     try:
         times, values = read_channel_samples(reader.open_channel("EEG1"))
@@ -127,7 +130,7 @@ class _CorruptRead:
 def test_rejects_corrupt_native_reads(tmp_path, attribute, offset, truncate, message):
     path = tmp_path / "source.pvfs"
     _record(path, [(0, [1.0, 2.0, 3.0, 4.0]), (1, [5.0])])
-    reader = PvfsDataFile()
+    reader = PvfsDataFile(read_only=True)
     assert reader.open(str(path))
     channel = reader.open_channel("EEG1")
     original = getattr(channel, attribute)
@@ -176,12 +179,15 @@ def test_reader_context_preserves_sources_and_releases_handles(
         _record(path, [(0, values)])
     before = hashlib.sha256(path.read_bytes()).hexdigest()
     original_flush = PvfsDataFile.flush
+    siblings = set(tmp_path.iterdir())
     reader = None
     handles = []
     container = None
     try:
         with open_pvfs_reader(path) as reader:
             assert type(reader) is PvfsDataFile and reader.is_read_only
+            private_catalog = Path(reader._temp_db_path)
+            assert set(tmp_path.iterdir()) == siblings
             container = reader._pvfs
             for channel in reader._indexed_data_files.values():
                 handles.extend([channel._index_file, channel._data_file])
@@ -197,6 +203,8 @@ def test_reader_context_preserves_sources_and_releases_handles(
     except RuntimeError as exc:
         assert fail_read and str(exc) == "injected consumer failure"
     assert reader is not None and reader._database is None and reader._pvfs is None
+    assert not private_catalog.parent.exists()
+    assert set(tmp_path.iterdir()) == siblings
     assert container is not None and container._wrapper is None
     assert handles and all(handle._closed for handle in handles)
     assert hashlib.sha256(path.read_bytes()).hexdigest() == before
@@ -213,6 +221,34 @@ def test_reader_context_rejects_native_open_failure(tmp_path):
     ):
         pytest.fail("invalid native recording was opened")
     assert path.read_bytes() == before
+
+
+@pytest.mark.parametrize("valid_backup", [True, False])
+def test_reader_releases_unusable_catalog_before_scratch_cleanup(tmp_path, monkeypatch, valid_backup):
+    from pvfs_tools.Core.pvfs_binding import PvfsFile
+
+    path = tmp_path / "source.pvfs"
+    _record(path, [(0, [1.0, 2.0])])
+    damaged = ["experiment.db3"] if valid_backup else ["experiment.db3", "experiment_backup.db3"]
+    with closing(PvfsFile.open(str(path))) as container:
+        for name in damaged:
+            container.delete_file(name)
+            with closing(container.fcreate(name)) as handle:
+                damaged_bytes = b"invalid SQLite catalog"
+                assert handle.write(damaged_bytes, len(damaged_bytes)) == len(damaged_bytes)
+                handle.flush(commit=True)
+    before = hashlib.sha256(path.read_bytes()).digest()
+    scratch = tmp_path / "reader-scratch"
+    scratch.mkdir()
+    monkeypatch.setattr(tempfile, "tempdir", str(scratch))
+    if valid_backup:
+        with open_pvfs_reader(path) as reader:
+            assert reader.get_channel_names() == ["EEG1"]
+    else:
+        with pytest.raises(ValueError, match="unreadable or corrupt"), open_pvfs_reader(path):
+            pytest.fail("Two unreadable catalogs were accepted")
+    assert list(scratch.iterdir()) == []
+    assert hashlib.sha256(path.read_bytes()).digest() == before
 
 
 def test_reader_context_rejects_false_close_after_cleanup(tmp_path):

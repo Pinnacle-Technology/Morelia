@@ -582,7 +582,7 @@ def test_unwritable_resource_destination_does_not_fail_recording(tmp_path, app, 
 
 def test_writer_process_requires_and_reports_shutdown_evidence(tmp_path, app):
     path = tmp_path / "wp-evidence.pvfs"
-    status_queue = mp.Queue()
+    status_queue = mp.get_context("spawn").Queue()
     reporter = ShutdownReporter(status_queue, "shutdown-pvfs-1", 0)
     with app.app_context():
         sink = ManagedPvfsSink(
@@ -601,20 +601,18 @@ def test_writer_process_requires_and_reports_shutdown_evidence(tmp_path, app):
         assert sink.forced_termination is False
         assert sink.record.acquisition_state == "complete"
 
-    records = []
-    while True:
-        try:
-            records.append(status_queue.get_nowait())
-        except Exception:
-            break
-    actions = [record.action for record in records]
-    assert actions[:4] == [
+    try:
+        actions = [status_queue.get(timeout=5).action for _ in range(5)]
+    finally:
+        status_queue.close()
+        status_queue.join_thread()
+    assert actions == [
         "writer_stop_observed",
         "writer_queue_drained",
         "writer_native_flushed",
         "writer_native_closed",
+        "pvfs_catalog_verified",
     ]
-    assert actions[-1] == "pvfs_catalog_verified"
 
 
 # ---------------------------------------------------------------------------

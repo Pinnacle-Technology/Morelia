@@ -162,6 +162,7 @@ class FinalizationClaim:
     finalization_required: bool = False
     attempt_number: int = 0
     pvfs_finalization_mode: str = "separate"
+    previous_finalization_id: str | None = None
 
     @property
     def component_count(self) -> int:
@@ -511,6 +512,7 @@ class OutputFilesRepository:
                 return None
 
             old_token = head.finalizer_fence_token
+            previous_id = head.finalization_id
             new_token = (old_token or 0) + 1
             new_fid = uuid.uuid4().hex
 
@@ -555,6 +557,7 @@ class OutputFilesRepository:
             finalization_required=bool(head_ref.finalization_required),
             attempt_number=new_token - baseline,
             pvfs_finalization_mode=self._pvfs_mode(head_ref),
+            previous_finalization_id=previous_id,
         )
 
     @staticmethod

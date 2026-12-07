@@ -142,7 +142,10 @@ def test_module_entrypoint_publishes_recording_and_preserves_source(
             db.select(OutputFile).where(OutputFile.output_id == "entrypoint-source")
         )
         canonical = Path(row.canonical_path)
-        assert canonical != source
+        if kind == "pvfs":
+            assert canonical == source
+        else:
+            assert canonical != source
         assert (
             row.verification_sha256
             == hashlib.sha256(canonical.read_bytes()).hexdigest()

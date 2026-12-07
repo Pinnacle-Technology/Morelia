@@ -25,7 +25,7 @@ The original Stop operation still reports teardown. A session's `completed` stat
 | `app/services/output_finalization.py:FinalizationCoordinator` | Claims work with a lease and monotonic fence token, persists progress, and applies retry limits. |
 | `app/finalizer_process/__main__.py:run_cycle` | Admits independent PVFS catalog jobs up to the configured limit and keeps heavy merges exclusive. |
 | `app/finalizer_process/attempt.py:RunningAttempt` | Runs file work in a separate process, services progress and deadlines without blocking sibling jobs, and cleans up descendants. |
-| `app/output/pvfs_finalization.py:finalize_pvfs_output` | Attaches catalogs on working copies and combines segments only when the saved preference is `merge`. |
+| `app/output/pvfs_finalization.py:finalize_pvfs_output` | Verifies originals in place, copies segments that need catalog repair, and combines multiple segments when the saved preference is `merge`. |
 | `app/finalizer_process/attempt.py:_validate_result` | Checks PVFS component identities and staged file versions. CSV/EDF retain receipt and content verification. |
 | `app/repositories/output_files.py:publish_under_fence` | Rechecks the active lease and frozen inventory under the database write fence before publishing. |
 | `app/models/session.py:recording_completion` | Uses the completion projection to aggregate every required output into progress, warnings, blockers, and readiness. |
@@ -33,7 +33,7 @@ The original Stop operation still reports teardown. A session's `completed` stat
 
 The PVFS finalizer checks the channel members, rates, and start times against the embedded catalogs. If both catalogs pass, it uses the primary, preserves the recording byte for byte, and reports a warning when the backup differs. Stream labels such as EEG are accepted during catalog inspection. If neither embedded catalog is usable, the finalizer snapshots nearby `.db3` candidates, including SQLite sidecars. Distinct matching detached catalogs cause Attention. After attachment it checks both embedded copies and opens the result to verify channel metadata. Catalog inspection does not audit individual samples.
 
-Each attempt has its own output directory. `pvfs_finalization_mode` is saved on the session and frozen with the released inventory. Its values are `separate` (default) and `merge`. Separate mode publishes one file per component; merge mode publishes one combined file. Publication selects that artifact through the database. Original recordings, detached catalogs, and historical loss counters remain unchanged. A stale worker cannot publish over the current attempt.
+The session freezes its PVFS finalization mode when it releases the recordings. In `separate` mode, a healthy segment's published path is its original path. A repaired segment is a new sibling file. In `merge` mode, two or more segments produce one new sibling file. A single segment follows the same catalog checks as separate mode. The coordinator checks the attempt's lease before publishing any paths. Earlier sessions can keep their existing published paths.
 
 ## API and frontend
 

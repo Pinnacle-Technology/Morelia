@@ -46,10 +46,20 @@ def artifact_version(path):
     return [stat.st_dev, stat.st_ino, stat.st_size, stat.st_mtime_ns]
 
 
-def _verified_digest(path):
+def hash_stream(source, output=None):
+    result = hashlib.sha256()
+    while block := source.read(1024 * 1024):
+        if output is not None:
+            output.write(block)
+        result.update(block)
+        report_work()
+    return result.hexdigest()
+
+
+def verified_digest(path):
     before = artifact_version(path)
     with open(path, "rb") as stream:
-        digest = hashlib.file_digest(stream, "sha256").hexdigest()
+        digest = hash_stream(stream)
     if artifact_version(path) != before:
         raise ValueError("verified artifact changed while hashing")
     return digest, before
@@ -112,7 +122,7 @@ def _validate_result(request, result):
         if receipt.get("status") != status:
             raise ValueError("component receipt status differs")
         verified = Path(component["verified_path"])
-        digest, _ = _verified_digest(verified)
+        digest, _ = verified_digest(verified)
         if digest != component.get("verified_sha256"):
             raise ValueError("component copy differs from its verified digest")
         if any(
@@ -120,7 +130,7 @@ def _validate_result(request, result):
             for key in ("output_id", "verified_path", "source_sha256", "verified_sha256")
         ):
             raise ValueError("component receipt identity differs")
-    digest, version = _verified_digest(result.temp_path)
+    digest, version = verified_digest(result.temp_path)
     if digest != result.details.get("verification_sha256"):
         raise ValueError("staged artifact differs from its verified digest")
     return replace(result, details={**result.details, "artifact_version": version})

@@ -54,7 +54,8 @@ import queue
 import threading
 import time
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from contextlib import ExitStack
+from dataclasses import dataclass, field, replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
@@ -107,6 +108,20 @@ class MergeRequest:
     components: tuple[ComponentRef, ...]
     finalization_required: bool = False
     pvfs_finalization_mode: str = "separate"
+
+
+def _unlink_partial(path: Path) -> bool:
+    try:
+        path.unlink(missing_ok=True)
+        return True
+    except OSError as exc:
+        _log.warning("output_partial_cleanup_failed", partial_path=str(path), reason=repr(exc))
+        return False
+
+
+def pvfs_repair_paths(source: str, attempt_id: str) -> tuple[Path, Path]:
+    published = Path(source).resolve().with_suffix(f".repaired.{attempt_id}.pvfs")
+    return published.with_suffix(".partial.pvfs"), published
 
 
 @dataclass(frozen=True)
@@ -263,6 +278,9 @@ class FinalizationCoordinator:
         # Remove superseded managed staging files before creating the next one;
         # recovery components never match this deliberately narrow pattern.
         self._discard_managed_partials(claim.base_path)
+        if claim.sink_type == "pvfs" and claim.previous_finalization_id:
+            previous = replace(claim, finalization_id=claim.previous_finalization_id)
+            self._discard_attempt_partial(previous, None)
         return MergeRequest(
             logical_sink_id=claim.logical_sink_id,
             finalization_id=claim.finalization_id,
@@ -353,7 +371,15 @@ class FinalizationCoordinator:
                                 claim.logical_sink_id, "staged file changed after catalog checks"
                             )
                     for item in result.files:
-                        os.replace(item.temp_path, item.published_path)
+                        if item.temp_path != item.published_path:
+                            if os.name == "nt":
+                                os.rename(item.temp_path, item.published_path)
+                            else:
+                                # POSIX rename would overwrite an existing recording.
+                                os.link(item.temp_path, item.published_path)
+                            rollback.callback(Path(item.published_path).unlink, missing_ok=True)
+                            if os.name != "nt":
+                                Path(item.temp_path).unlink()
                     return
                 if claim.finalization_required:
                     from app.finalizer_process.attempt import artifact_version
@@ -364,23 +390,25 @@ class FinalizationCoordinator:
                         )
                 os.replace(result.temp_path, result.published_path)
 
-            self._repo.publish_under_fence(
-                claim.logical_sink_id,
-                finalization_id=claim.finalization_id,
-                fence_token=claim.fence_token,
-                final_output_id=result.final_output_id,
-                publish=publish,
-                now=self._now_fn(),
-                canonical_path=(
-                    result.files[0].published_path
-                    if len(result.files) == 1
-                    else None
-                    if result.files
-                    else result.published_path
-                ),
-                verification_sha256=result.details.get("verification_sha256"),
-                details=result.details,
-            )
+            with ExitStack() as rollback:
+                self._repo.publish_under_fence(
+                    claim.logical_sink_id,
+                    finalization_id=claim.finalization_id,
+                    fence_token=claim.fence_token,
+                    final_output_id=result.final_output_id,
+                    publish=publish,
+                    now=self._now_fn(),
+                    canonical_path=(
+                        result.files[0].published_path
+                        if len(result.files) == 1
+                        else None
+                        if result.files
+                        else result.published_path
+                    ),
+                    verification_sha256=result.details.get("verification_sha256"),
+                    details=result.details,
+                )
+                rollback.pop_all()
         except StaleFinalizerClaim:
             # A stale-lease takeover fenced us out between merge and commit.
             # Do NOT retry the publish — the live owner will finalize. Remove
@@ -401,6 +429,8 @@ class FinalizationCoordinator:
                 details=result.details,
             )
 
+        if claim.sink_type == "pvfs" and claim.finalization_required:
+            self._discard_attempt_partial(claim, None)
         return FinalizationOutcome(
             logical_sink_id=claim.logical_sink_id,
             action="merged",
@@ -540,7 +570,6 @@ class FinalizationCoordinator:
         base = Path(base_path)
         prefix = f"{base.stem}.merged."
         suffix = f".partial{base.suffix}"
-        removed = 0
         try:
             candidates = tuple(base.parent.iterdir())
         except OSError as exc:
@@ -551,68 +580,42 @@ class FinalizationCoordinator:
             )
             return 0
 
-        for candidate in candidates:
-            if not candidate.name.startswith(prefix) or not candidate.name.endswith(suffix):
-                continue
-            if candidate.is_dir():
-                continue
-            try:
-                candidate.unlink(missing_ok=True)
-                removed += 1
-            except OSError as exc:
-                _log.warning(
-                    "output_partial_cleanup_failed",
-                    partial_path=str(candidate),
-                    reason=repr(exc),
-                )
-        return removed
-
-    @classmethod
-    def _discard_attempt_partial(
-        cls, claim: FinalizationClaim, reported_temp_path: str | None
-    ) -> None:
-        """Discard this attempt's managed temp without trusting an arbitrary path."""
-        base = Path(claim.base_path)
-        if claim.finalization_required:
-            directory = base.parent / f".final-{claim.finalization_id}"
-            allowed = (
-                directory / f"recording.partial{base.suffix}",
-                directory / f"recording.merged.{claim.finalization_id}.partial{base.suffix}",
-                *(directory / f"segment-{c.segment_index}.partial.pvfs" for c in claim.components),
-            )
-            for candidate in allowed:
-                if (
-                    reported_temp_path is None
-                    or Path(reported_temp_path) == candidate
-                    or candidate.name.startswith("segment-")
-                ):
-                    try:
-                        candidate.unlink(missing_ok=True)
-                    except OSError as exc:
-                        _log.warning(
-                            "output_partial_cleanup_failed",
-                            partial_path=str(candidate),
-                            reason=repr(exc),
-                        )
-            return
-        expected = base.with_name(
-            f"{base.stem}.merged.{claim.finalization_id}.partial{base.suffix}"
+        return sum(
+            _unlink_partial(path) for path in candidates
+            if path.name.startswith(prefix) and path.name.endswith(suffix) and not path.is_dir()
         )
-        if reported_temp_path is not None and Path(reported_temp_path) != expected:
-            _log.warning(
-                "output_partial_cleanup_refused",
-                reported_temp_path=reported_temp_path,
-                expected_path=str(expected),
-            )
+
+    @staticmethod
+    def _discard_attempt_partial(claim: FinalizationClaim, reported_temp_path: str | None) -> None:
+        base = Path(claim.base_path)
+        attempt = claim.finalization_id
+        merged = base.with_name(f"{base.stem}.merged.{attempt}.partial{base.suffix}")
+        reported = Path(reported_temp_path) if reported_temp_path is not None else None
+        if not claim.finalization_required:
+            if reported is None or reported == merged:
+                _unlink_partial(merged)
+            else:
+                _log.warning(
+                    "output_partial_cleanup_refused",
+                    reported_temp_path=reported_temp_path, expected_path=str(merged),
+                )
             return
-        try:
-            expected.unlink(missing_ok=True)
-        except OSError as exc:
-            _log.warning(
-                "output_partial_cleanup_failed",
-                partial_path=str(expected),
-                reason=repr(exc),
-            )
+
+        directory = base.parent / f".final-{attempt}"
+        names = (
+            f"recording.partial{base.suffix}",
+            f"recording.merged.{attempt}.partial{base.suffix}",
+        )
+        for name in names:
+            path = directory / name
+            if reported is None or reported == path or claim.sink_type == "pvfs":
+                _unlink_partial(path)
+        if claim.sink_type == "pvfs":
+            _unlink_partial(merged)
+            for component in claim.components:
+                partial, _ = pvfs_repair_paths(component.path, attempt)
+                _unlink_partial(partial)
+                _unlink_partial(directory / f"segment-{component.segment_index}.partial.pvfs")
 
     # -- cleanup gate (boundary for packet 29) ------------------------------
 
@@ -632,6 +635,12 @@ class FinalizationCoordinator:
             return False
         if head.final_output_id is None or head.finalized_at is None:
             return False
+        files = (head.finalization_details or {}).get("files", [])
+        if files:
+            published = {Path(item["path"]).resolve() for item in files}
+            components = self._repo.list_components(logical_sink_id)
+            if any(Path(c.path).resolve() in published for c in components):
+                return False
         finalized_at = head.finalized_at
         if finalized_at.tzinfo is None:
             finalized_at = finalized_at.replace(tzinfo=UTC)

@@ -19,13 +19,22 @@ def main():
         db.create_all()
         template = device_templates.create("fixture", {"type": "pod8206hr", "parameters": {"preamp_gain": 10, "sample_rate": 100}})
         flows, assignments = [], []
+        sink_type = os.environ.get("TIMED_FIXTURE_FORMAT", "csv")
         for index in range(int(os.environ.get("TIMED_FIXTURE_DEVICES", "1"))):
             suffix = f"-{index}" if index else ""
             config = DeviceConfig(device_type=DeviceType.POD8206HR, hardware_id="INDEPENDENT-TIMED-8206" + suffix, port=f"COM{int(os.environ.get('TIMED_SERIAL_PORT_BASE', '991')) + index}", parameters=template.content["parameters"], connection={}, source_template=template.file_path, source_template_hash=template.content_hash)
             db.session.add(config)
             db.session.commit()
-            flows.append({"device_template_path": template.file_path, "sinks": [{"sink_type": "csv", "sink_name": f"csv-{sink}", "sink_parameters": {}} for sink in range(int(os.environ.get("TIMED_FIXTURE_SINKS", "1")))]})
-            assignments.append({"flow_index": index, "device_config_id": config.id, "sink_locations": [{"sink_index": sink, "sink_location": str(root / (f"recorded{suffix}" + (f"-sink{sink}" if sink else "") + ".csv"))} for sink in range(int(os.environ.get("TIMED_FIXTURE_SINKS", "1")))]})
+            sinks, locations = [], []
+            for sink in range(int(os.environ.get("TIMED_FIXTURE_SINKS", "1"))):
+                name = f"{sink_type}-{sink}"
+                sinks.append({"sink_type": sink_type, "sink_name": name, "sink_parameters": {}})
+                sink_suffix = f"-sink{sink}" if sink else ""
+                path = root / f"recorded{suffix}{sink_suffix}.{sink_type}"
+                locations.append({"sink_index": sink, "sink_location": str(path)})
+            flows.append({"device_template_path": template.file_path, "sinks": sinks})
+            assignments.append({"flow_index": index, "device_config_id": config.id,
+                                "sink_locations": locations})
         run = session_templates.create("Independent timed", {"policy": os.environ.get("TIMED_FIXTURE_POLICY", "recommend"), "device_flows": flows})
         (root / "fixture.json").write_text(json.dumps({"source_template_id": run.template_id, "expected_template_hash": run.content_hash, "assignments": assignments}))
     serve(app)

@@ -40,12 +40,7 @@ Then run:
 pip install ptech-morelia
 ```
 
-`ptech-morelia` depends on **`pypvfs`** (Pinnacle PVFS bindings). Until **`pypvfs` 0.1.0** (or newer) is published on PyPI with the full `pvfs_tools` implementation, install it from a local checkout first:
-
-```bash
-pip install -e /path/to/pypvfs
-pip install ptech-morelia
-```
+`pip` also installs `pypvfs`, the Pinnacle PVFS bindings. The dashboard's PVFS sink requires version 1.0.8 or later in the 1.x series.
 
 To install from a local clone: `pip install .` (or `pip install .[plot]` to include plotting support)
 
@@ -129,6 +124,8 @@ For “record only” tools (such as `8206_pvfs_stream.py`), the default in-proc
 
 PVFS recording uses the **`pypvfs`** package (Pinnacle PVFS file support). It is installed automatically with `pip install ptech-morelia` and provides native libraries for Windows and Linux (including WSL) when using published wheels.
 
+On Linux, dashboard PVFS finalization uses kernel read leases to exclude writers while it checks the recording and snapshots any detached SQLite catalog. Store dashboard PVFS recordings on a Linux filesystem that supports leases, such as ext4. Under WSL, use a directory in the distribution's filesystem. Windows-mounted paths such as `/mnt/c` can reject leases and leave the recording awaiting finalization.
+
 If you are developing or building from source on Linux/WSL and the bundled `.so` files are incompatible, rebuild them from the **[pypvfs](https://pypi.org/project/pypvfs/)** repository:
 
 ```bash
@@ -138,7 +135,7 @@ cd pypvfs/src/pvfs_tools/Core
 pip install -e ../../..
 ```
 
-Requires `cmake` and a C++17 compiler (e.g. `g++`). Use `pip install -e path/to/pypvfs` in the same environment as Morelia until a matching **pypvfs** release is on PyPI.
+The native build requires `cmake` and a C++17 compiler such as `g++`. Install the rebuilt checkout with `pip install -e path/to/pypvfs` in Morelia's virtual environment.
 
 ### Standalone PVFS tools (EDF / WebM / CLI)
 
