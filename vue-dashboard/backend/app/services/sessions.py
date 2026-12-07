@@ -261,26 +261,25 @@ def _create_idempotent_run_session(
     fingerprint: str,
     require_device_template_match: bool = False,
 ) -> tuple[Session, bool]:
-    try:
-        return (
-            create(
+    existing = _repo.get_by_creation_request_key(request_key)
+    if existing is None:
+        try:
+            session = create(
                 data,
                 status=status,
                 creation_request_key=request_key,
                 creation_request_fingerprint=fingerprint,
                 require_device_template_match=require_device_template_match,
-            ),
-            True,
-        )
-    except IntegrityError:
-        # A concurrent request with the same global key may have won between
-        # the lookup and insert. The transaction helper already rolled back.
-        existing = _repo.get_by_creation_request_key(request_key)
-        if existing is None:
-            raise
-        if existing.creation_request_fingerprint != fingerprint:
-            raise SessionRunRequestConflict(request_key) from None
-        return existing, False
+            )
+            return session, True
+        except IntegrityError:
+            # Another request can insert the same key after the lookup.
+            existing = _repo.get_by_creation_request_key(request_key)
+            if existing is None:
+                raise
+    if existing.creation_request_fingerprint != fingerprint:
+        raise SessionRunRequestConflict(request_key)
+    return existing, False
 
 
 def _scheduled_requirements(session: Session) -> list[dict]:
@@ -349,7 +348,7 @@ def _scheduled_requirements(session: Session) -> list[dict]:
     return requirements
 
 
-def _discard_provisional_session(session_id: int) -> None:
+def _discard_provisional_session(session_id: int, operation: Operation, error: Exception) -> None:
     """Remove a never-dispatched run and its provisional internal evidence.
 
     This is deliberately not the ordinary session delete path: it is valid only
@@ -358,11 +357,14 @@ def _discard_provisional_session(session_id: int) -> None:
     """
     row = db.session.get(Session, session_id)
     if row is not None and row.creation_request_key:
-        # Keep the public idempotency tombstone even if no process launched.
-        # Retrying cannot produce another run/window under the same key.
-        with transaction():
-            row.status = SessionStatus.COMPLETED
-            row.command_in_flight = False
+        # Finish the request and its operation together. A concurrent Stop owns its outcome.
+        db.session.execute(db.update(Session).where(
+            Session.id == session_id, ~manual_stop_requested(),
+            Session.status.in_([SessionStatus.PREPARING, SessionStatus.STARTING]),
+        ).values(status=SessionStatus.COMPLETED, command_in_flight=False))
+        transition_operation(operation.operation_id, OperationState.FAILED,
+                             error_code=type(error).__name__, error_message=str(error),
+                             open_failure_incident=False)
         return
     with transaction():
         db.session.execute(db.delete(RecoveryGap).where(RecoveryGap.session_id == session_id))
@@ -414,12 +416,6 @@ def create_run(data: dict, *, supervisor=None) -> Session:
             raise InvalidSessionEntry("duration_seconds", str(exc)) from exc
     request_key = str(data["idempotency_key"])
     fingerprint = _run_request_fingerprint(data)
-    existing = _repo.get_by_creation_request_key(request_key)
-    if existing is not None:
-        if existing.creation_request_fingerprint != fingerprint:
-            raise SessionRunRequestConflict(request_key)
-        return existing
-
     create_data = {
         key: value
         for key, value in data.items()
@@ -457,14 +453,10 @@ def create_run(data: dict, *, supervisor=None) -> Session:
         fingerprint=fingerprint,
         require_device_template_match=True,
     )
-    if not created:
+    if not created and session.status != SessionStatus.PREPARING:
+        if session.status == SessionStatus.STARTING and session.command_in_flight:
+            raise CommandInFlight(session.id)
         return session
-    if supervisor is None:
-        _discard_provisional_session(session.id)
-        raise RuntimeStartupFailed(
-            error_type="RuntimeSupervisorUnavailable",
-            message="The managed runtime supervisor is unavailable.",
-        )
     return start_managed(
         session.id,
         supervisor,
@@ -750,6 +742,24 @@ def list_all() -> list[Session]:
     return _repo.public_all()
 
 
+def _require_unlaunched_start(session: Session) -> None:
+    """Allow a keyed request to resume only before any possible launch."""
+    previous = db.select(Operation.id).where(
+        Operation.session_id == session.id,
+        Operation.command == "start",
+        db.or_(
+            Operation.state != OperationState.FAILED,
+            Operation.dispatched_at.is_not(None),
+            db.func.coalesce(Operation.error_code, "").not_in(
+                ["recording_finalization_pending", "interrupted_before_dispatch"]
+            ),
+        ),
+    ).limit(1)
+    if (session.dataflow_id or session.completion_id or db.session.scalar(previous) is not None
+            or _runtimes.list_for_session(session.id)):
+        raise CommandInFlight(session.id)
+
+
 def start_managed(
     session_id: int,
     supervisor,
@@ -761,58 +771,55 @@ def start_managed(
     """Start a session through a per-dataflow runtime host managed by the daemon.
     """
     session = get(session_id)
-    if session.command_in_flight:
-        raise CommandInFlight(session_id)
-    if session.status not in _STARTABLE:
-        raise InvalidTransition(session.status)
-    if not session.device_flows:
-        raise EmptySession(session_id)
-
-    with transaction():
-        session_completion.require_start_allowed(session_id)
-
-    original_status = session.status
-    lease_guard = [Session.schedule_claim_token == schedule_claim_token] if schedule_claim_token else []
-    # One generation per session, minted on first start and never replaced.
-    dataflow_id = session.dataflow_id or uuid4().hex
-    watchdog_id = uuid4().hex
-    request_id = _request_id("starting")
-    _log.info("session_start_predispatch")
     try:
-        manifest = manifests.resolve(session_id, dataflow_id=dataflow_id)
-    except Exception:
-        if discard_on_predispatch_failure:
-            _discard_provisional_session(session_id)
-        _clear_pending_start_identity(session)
-        raise
-
-    try:
-        operation = create_operation(
-            session_id=session_id,
-            dataflow_id=dataflow_id,
-            command="start",
-            request_key=request_id,
-            request_id=request_id,
-            watchdog_id=watchdog_id,
-            manifest_hash=manifest.hash,
-        )
+        with transaction():
+            session_completion.require_start_allowed(session_id)
+            db.session.refresh(session)
+            if session.command_in_flight:
+                raise CommandInFlight(session_id)
+            if session.status not in _STARTABLE:
+                if discard_on_predispatch_failure:
+                    return session
+                raise InvalidTransition(session.status)
+            if not session.device_flows:
+                raise EmptySession(session_id)
+            original_status = session.status
+            dataflow_id = session.dataflow_id or uuid4().hex
+            watchdog_id = uuid4().hex
+            request_id = _request_id("starting")
+            start_request = dict(
+                session_id=session_id, dataflow_id=dataflow_id, command="start",
+                request_key=request_id, request_id=request_id, watchdog_id=watchdog_id,
+            )
+            if discard_on_predispatch_failure:
+                _require_unlaunched_start(session)
+                operation = create_operation(**start_request, commit=False)
+        if not discard_on_predispatch_failure:
+            manifest = manifests.resolve(session_id, dataflow_id=dataflow_id)
+            operation = create_operation(**start_request, manifest_hash=manifest.hash)
     except OperationConflict as exc:
-        if discard_on_predispatch_failure:
-            _discard_provisional_session(session_id)
-        _clear_pending_start_identity(session)
         raise CommandInFlight(
             session_id,
             code=exc.code,
             details=exc.details,
         ) from exc
 
-    transition_operation(operation.operation_id, OperationState.CLAIMED)
-
+    _log.info("session_start_predispatch")
+    lease_guard = [Session.schedule_claim_token == schedule_claim_token] if schedule_claim_token else []
     claimed_config_ids: list[int] = []
     spawn_attempted = False
     dispatch_attempted = False
     envelope = None
     try:
+        if supervisor is None:
+            raise RuntimeStartupFailed(
+                error_type="RuntimeSupervisorUnavailable",
+                message="The managed runtime supervisor is unavailable.",
+            )
+        if discard_on_predispatch_failure:
+            manifest = manifests.resolve(session_id, dataflow_id=dataflow_id)
+            operation.manifest_hash = manifest.hash
+        transition_operation(operation.operation_id, OperationState.CLAIMED)
         claimed_config_ids = _claim_device_configs(
             session, session_id, force=force, schedule_claim_token=schedule_claim_token,
         )
@@ -901,13 +908,18 @@ def start_managed(
         cancellation_committed = session.status in {SessionStatus.STOPPING, SessionStatus.COMPLETED}
         if teardown_proven:
             _release_device_configs(claimed_config_ids, session_id=session.id, schedule_claim_token=schedule_claim_token)
+        if (discard_on_predispatch_failure and not spawn_attempted and isinstance(exc, CommandInFlight)
+                and exc.code == "recording_finalization_pending"):
+            transition_operation(operation.operation_id, OperationState.FAILED,
+                                 error_code=exc.code, error_message=str(exc), open_failure_incident=False)
+            raise
         if (
             discard_on_predispatch_failure
             and not dispatch_attempted
             and teardown_proven
             and not cancellation_committed
         ):
-            _discard_provisional_session(session_id)
+            _discard_provisional_session(session_id, operation, exc)
             _clear_pending_start_identity(session)
             raise
         publish_for_reconciliation = dispatch_attempted or (

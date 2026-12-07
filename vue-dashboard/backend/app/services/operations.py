@@ -254,15 +254,13 @@ def transition_operation(
     error_code: str | None = None,
     error_message: str | None = None,
     details: dict | None = None,
+    open_failure_incident: bool = True,
 ) -> Operation:
-    """Move an operation through the durable state machine.
+    """Record the transition before updating incidents for the command.
 
-    On landing in the terminal FAILED state, opens (or leaves open) a durable
-    incident for the operation's conflict domain — the "failed-op" incident
-    trigger. On landing in SUCCEEDED, resolves any incident opened by a prior
-    failure of the SAME command in the SAME domain, so a retried operation that
-    succeeds closes the loop without operator action. Both run AFTER the state
-    transition commits (not nested inside its transaction()).
+    Runtime failures open an incident. Callers can suppress it for requests
+    rejected during preparation. Success resolves an earlier failure in the
+    same conflict domain.
     """
     with transaction():
         operation = db.session.scalars(
@@ -294,7 +292,7 @@ def transition_operation(
         if next_state in TERMINAL_STATES:
             _record_terminal_activity(operation, next_state)
 
-    if next_state is OperationState.FAILED:
+    if next_state is OperationState.FAILED and open_failure_incident:
         incidents.evaluate_operation_failure(operation)
     elif next_state is OperationState.SUCCEEDED:
         incidents.evaluate_operation_success(operation)
