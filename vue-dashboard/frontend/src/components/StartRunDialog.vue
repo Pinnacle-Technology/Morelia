@@ -11,7 +11,7 @@
 // free). The planner's suggestion arrives pre-selected, so the common case is a
 // glance rather than a decision.
 import { computed, onMounted, onBeforeUnmount, ref, watch } from "vue";
-import { AlertTriangle, FolderPen, RefreshCw, X } from "@lucide/vue";
+import { AlertTriangle, FolderPen, Info, RefreshCw, X } from "@lucide/vue";
 import BaseButton from "./BaseButton.vue";
 import DeviceScanTable from "./DeviceScanTable.vue";
 import DeviceTemplateDriftDialog from "./DeviceTemplateDriftDialog.vue";
@@ -38,6 +38,7 @@ import {
   loadDevicePool,
 } from "../devices-api";
 import { browseDirectories } from "../filesystem-api";
+import { loadExperiments } from "../experiments-api";
 import { outputFolder, validateOutputFolders } from "../sink-location-recovery";
 import { durationSecondsFromMinutes, maxDurationSeconds } from "../session-timing";
 import { compatiblePoolDevicesForFlow, deviceTypeForFlow, loadAssignmentPlan } from "../template-planner-api";
@@ -75,8 +76,15 @@ const stale = ref(false);
 
 const name = ref("");
 const experimentId = ref("");
+const experiments = ref([]);
+const experimentListState = ref("loading");
 const notes = ref("");
 const pvfsFinalizationMode = ref("separate");
+const pvfsHelpHovered = ref(false);
+const pvfsHelpFocused = ref(false);
+const pvfsHelpPinned = ref(false);
+const pvfsHelpButton = ref(null);
+const pvfsHelpOpen = computed(() => pvfsHelpHovered.value || pvfsHelpFocused.value || pvfsHelpPinned.value);
 const startMode = ref("now");
 const stopMode = ref("manual");
 const isScheduled = computed(() => startMode.value === "scheduled");
@@ -101,7 +109,6 @@ let loadVersion = 0;
 let folderCheckVersion = 0;
 const checkingFolders = ref(false);
 
-// Which sink the folder picker is open for: { flowIndex, sinkIndex } or null.
 const folderPickerTarget = ref(null);
 const configuringHardware = new Set();
 const reconfigurationReview = ref(null);
@@ -384,37 +391,54 @@ function openFolderPicker(flowIndex, sinkIndex) {
   folderPickerTarget.value = { flowIndex, sinkIndex };
 }
 
+const fileOutputs = computed(() => assignments.value.flatMap(({ flowIndex, sinks }) =>
+  sinks.flatMap((edit, sinkIndex) => isFileSink(templateSinks.value[flowIndex]?.[sinkIndex]?.sink_type)
+    ? [{ flowIndex, sinkIndex, edit }]
+    : []),
+));
+
 const folderPickerFolder = computed(() => {
   const target = folderPickerTarget.value;
   if (!target) return "";
-  return assignments.value[target.flowIndex]?.sinks?.[target.sinkIndex]?.folder ?? "";
+  if (target === "all") {
+    const firstFolder = fileOutputs.value[0]?.edit.folder;
+    return fileOutputs.value.every(({ edit }) => edit.folder === firstFolder) ? firstFolder ?? "" : "";
+  }
+  return sinkEdit(target.flowIndex, target.sinkIndex)?.folder ?? "";
 });
 
 async function chooseFolder(path) {
   const target = folderPickerTarget.value;
-  if (target) {
-    const sink = assignments.value[target.flowIndex]?.sinks?.[target.sinkIndex];
+  if (!target) return;
+  if (target === "all") {
+    for (const { edit } of fileOutputs.value) edit.folder = path;
+  } else {
+    const sink = sinkEdit(target.flowIndex, target.sinkIndex);
     if (sink) sink.folder = path;
   }
   folderPickerTarget.value = null;
   await verifyOutputFolders().catch(() => {});
 }
 
-function currentOutputFolders() {
-  return assignments.value.flatMap((assignment) =>
-    (templateSinks.value[assignment.flowIndex] ?? []).flatMap((sink, sinkIndex) =>
-      isFileSink(sink.sink_type)
-        ? [assignment.sinks?.[sinkIndex]?.folder]
-        : [],
-    ),
-  );
-}
+const duplicateOutput = computed(() => {
+  const seen = new Set();
+  for (const { flowIndex, sinkIndex } of fileOutputs.value) {
+    const location = sinkLocation(flowIndex, sinkIndex);
+    if (!location) continue;
+    const key = /^(?:[a-z]:[\\/]|[\\/]{2})/i.test(location)
+      ? location.replace(/\\/g, "/").toLowerCase()
+      : location;
+    if (seen.has(key)) return location;
+    seen.add(key);
+  }
+  return "";
+});
 
 async function verifyOutputFolders() {
   const version = ++folderCheckVersion;
   checkingFolders.value = true;
   try {
-    await validateOutputFolders(currentOutputFolders(), browseDirectories);
+    await validateOutputFolders(fileOutputs.value.map(({ edit }) => edit.folder), browseDirectories);
     if (version === folderCheckVersion) folderValidationError.value = "";
   } catch (error) {
     if (version === folderCheckVersion) {
@@ -515,6 +539,7 @@ const submitDisabled = computed(
     !assignments.value.length ||
     unassignedCount.value > 0 ||
     unresolvedSinkCount.value > 0 ||
+    Boolean(duplicateOutput.value) ||
     Boolean(folderValidationError.value) ||
     Boolean(scheduledStart.value.error || deviceGraceError.value || durationError.value),
 );
@@ -525,6 +550,7 @@ const blockedReason = computed(() => {
   if (!submitDisabled.value || loadState.value !== "ready" || submitting.value) return "";
   if (props.startBlockedReason) return props.startBlockedReason;
   if (stale.value) return "";
+  if (duplicateOutput.value) return "Two outputs use " + duplicateOutput.value + ". Change one filename or folder.";
   if (unassignedCount.value) {
     if (scanState.value === "scanning") return "Checking which devices are available for this run…";
     return `Assign a device to ${unassignedCount.value} more stream${unassignedCount.value === 1 ? "" : "s"}.`;
@@ -597,6 +623,16 @@ async function rescanDevices() {
     // and blanking the table would make an already-assigned device flicker out.
     scanState.value = "error";
     scanError.value = reason?.problem?.detail ?? reason?.message ?? "Device scan is unavailable.";
+  }
+}
+
+async function loadExperimentOptions() {
+  experimentListState.value = "loading";
+  try {
+    experiments.value = await loadExperiments();
+    experimentListState.value = "ready";
+  } catch {
+    experimentListState.value = "error";
   }
 }
 
@@ -902,16 +938,30 @@ async function submit({ force = false } = {}) {
   }
 }
 
+function closePvfsHelp() {
+  if (pvfsHelpButton.value?.parentElement.contains(document.activeElement)) {
+    pvfsHelpButton.value.focus();
+  }
+  pvfsHelpPinned.value = false;
+  pvfsHelpHovered.value = false;
+  pvfsHelpFocused.value = false;
+}
+
 // Esc closes the dialog, but only when it is the frontmost one — otherwise
 // dismissing the folder picker would take the whole run form with it.
 function onKeydown(event) {
   if (event.key !== "Escape") return;
   if (folderPickerTarget.value || reconfigurationReview.value) return;
+  if (pvfsHelpOpen.value) {
+    closePvfsHelp();
+    return;
+  }
   emit("cancel");
 }
 
 onMounted(() => {
   load(props.initialTemplate);
+  loadExperimentOptions();
   window.addEventListener("keydown", onKeydown);
 });
 onBeforeUnmount(() => {
@@ -961,31 +1011,84 @@ watch(() => props.templateId, () => load());
 
           <section class="run-section">
             <div class="section-heading">
-              <div><span class="section-kicker">Run details</span><h3>Optional metadata</h3></div>
-              <p>Blank values use backend defaults.</p>
+              <h3>Run details</h3>
             </div>
             <div class="form-grid metadata-grid">
               <label class="field">
                 <span>Session label (optional)</span>
                 <input v-model="name" :placeholder="nameSuggestion || 'Generated after create'" />
               </label>
-              <label class="field">
-                <span>Experiment ID (optional)</span>
-                <input v-model="experimentId" placeholder="No experiment" />
-              </label>
+              <div class="field">
+                <label for="run-experiment">Experiment (optional)</label>
+                <select id="run-experiment" v-model="experimentId" :disabled="experimentListState !== 'ready'">
+                  <option value="">{{ experimentListState === 'loading' ? 'Loading experiments…' : 'No experiment' }}</option>
+                  <option v-for="experiment in experiments" :key="experiment.id" :value="experiment.id">
+                    {{ experiment.name }}
+                  </option>
+                </select>
+                <small v-if="experimentListState === 'error'" role="status">
+                  Couldn't load experiments. <button type="button" class="table-action" @click="loadExperimentOptions">Retry</button>
+                </small>
+              </div>
               <label class="field field--wide">
                 <span>Notes (optional)</span>
                 <textarea v-model="notes" placeholder="Add a note for this run…" />
               </label>
-              <label v-if="flows.some(flow => flow.sinks?.some(sink => sink.sink_type === 'pvfs'))" class="field field--wide">
-                <span>PVFS continuation segments</span>
-                <select v-model="pvfsFinalizationMode" aria-label="PVFS continuation segments">
-                  <option value="separate">Keep separate files (default)</option>
-                  <option value="merge">Combine into one file</option>
-                </select>
-                <small>Each file receives its recording metadata. Combining segments takes additional processing.</small>
+              <div v-if="flows.some(flow => flow.sinks?.some(sink => sink.sink_type === 'pvfs'))" class="field--wide">
+                <div class="pvfs-option">
+                  <label>
+                    <input v-model="pvfsFinalizationMode" type="checkbox" true-value="merge" false-value="separate" />
+                    Combine PVFS continuation segments
+                  </label>
+                  <div class="pvfs-help-space">
+                    <div class="pvfs-help" @pointerenter="pvfsHelpHovered = $event.pointerType !== 'touch'" @pointerleave="pvfsHelpHovered = false">
+                      <button ref="pvfsHelpButton" type="button" class="icon-button" aria-label="About PVFS continuation segments"
+                        aria-describedby="pvfs-help-text" aria-controls="pvfs-segment-help" :aria-expanded="pvfsHelpOpen"
+                        @focus="pvfsHelpFocused = true" @blur="pvfsHelpFocused = false"
+                        @click="pvfsHelpPinned ? closePvfsHelp() : pvfsHelpPinned = true">
+                        <Info :size="16" aria-hidden="true" />
+                      </button>
+                      <div v-show="pvfsHelpOpen" id="pvfs-segment-help">
+                        <p id="pvfs-help-text">
+                          If a recording continues in multiple files, check this box to combine its segments into one file after the run.
+                          Combining takes extra processing time. Leave it unchecked to keep each segment with its recording metadata.
+                        </p>
+                        <button v-if="pvfsHelpPinned" type="button" class="icon-button" aria-label="Close PVFS help" @click="closePvfsHelp">
+                          <X :size="16" aria-hidden="true" />
+                        </button>
+                      </div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+            <fieldset class="run-mode">
+              <legend>Start</legend>
+              <label><input v-model="startMode" type="radio" name="run-start-mode" value="now" />Start now</label>
+              <label><input v-model="startMode" type="radio" name="run-start-mode" value="scheduled" />Schedule for later</label>
+            </fieldset>
+            <div v-if="isScheduled" class="schedule-row">
+              <label class="field">
+                <span>Scheduled start ({{ scheduleFormatter.resolvedOptions().timeZone }})</span>
+                <input v-model="scheduleAt" type="datetime-local" :aria-invalid="Boolean(scheduledStart.error)" aria-describedby="run-schedule-hint" />
+                <small id="run-schedule-hint">{{ scheduledStart.error || 'The scheduler applies the template settings to a free device of the required type.' }}</small>
+              </label>
+              <label class="field">
+                <span>Device wait after scheduled start (minutes)</span>
+                <input v-model="deviceGraceMinutes" type="number" min="0" :max="maxTimingMinutes" step="1" :aria-invalid="Boolean(deviceGraceError)" aria-describedby="run-device-wait-hint" />
+                <small id="run-device-wait-hint">{{ deviceGraceError || 'If a compatible device stays unavailable, the scheduler cancels the run when this wait ends. Enter 0 to cancel immediately.' }}</small>
               </label>
             </div>
+            <fieldset class="run-mode">
+              <legend>Stop</legend>
+              <label><input v-model="stopMode" type="radio" name="run-stop-mode" value="manual" />Stop manually</label>
+              <label><input v-model="stopMode" type="radio" name="run-stop-mode" value="duration" />Stop after a duration</label>
+            </fieldset>
+            <label v-if="stopMode === 'duration'" class="field duration-field">
+              <span>Run duration (minutes)</span>
+              <input v-model="durationMinutes" type="number" min="1" :max="maxTimingMinutes" step="1" :aria-invalid="Boolean(durationError)" aria-describedby="run-duration-hint" />
+              <small id="run-duration-hint">{{ durationError || 'Enter whole minutes. The timer starts when the first data arrives and continues during data gaps. You can stop early.' }}</small>
+            </label>
           </section>
 
           <p
@@ -1001,8 +1104,11 @@ watch(() => props.templateId, () => load());
                Sink type, order and count come from the frozen revision and are
                shown, never offered. -->
           <section class="run-section">
-            <div class="section-heading">
+            <div class="section-heading dataflow-heading">
               <div><span class="section-kicker">Dataflow Details</span><h3>Devices and sinks connection</h3></div>
+              <BaseButton v-if="fileOutputs.length" variant="secondary" size="small" @click="folderPickerTarget = 'all'">
+                <FolderPen :size="16" aria-hidden="true" /> Choose save folder for all devices…
+              </BaseButton>
             </div>
 
             <div class="flow-stack">
@@ -1051,11 +1157,6 @@ watch(() => props.templateId, () => load());
                 </DeviceScanTable>
 
                 <h4 class="sink-heading">Sink destinations</h4>
-                <p class="sink-caption">
-                  Sink types come from the template and cannot change here. Every file sink needs
-                  a folder and a filename — a template run writes to paths you choose, so nothing
-                  is placed automatically.
-                </p>
                 <div class="table-wrap sink-table-wrap">
                   <table class="data-table sink-table">
                     <thead><tr><th>Sink type</th><th>Name</th><th>Folder</th></tr></thead>
@@ -1100,35 +1201,6 @@ watch(() => props.templateId, () => load());
                 </div>
               </article>
             </div>
-          </section>
-
-          <section class="run-section">
-            <div class="section-heading"><h3>Run timing</h3></div>
-            <fieldset class="run-mode">
-              <legend>Start</legend>
-              <label><input v-model="startMode" type="radio" name="run-start-mode" value="now" />Start now</label>
-              <label><input v-model="startMode" type="radio" name="run-start-mode" value="scheduled" />Schedule for later</label>
-            </fieldset>
-            <label v-if="isScheduled" class="field schedule-field">
-              <span>Scheduled start ({{ scheduleFormatter.resolvedOptions().timeZone }})</span>
-              <input v-model="scheduleAt" type="datetime-local" :aria-invalid="Boolean(scheduledStart.error)" aria-describedby="run-schedule-hint" />
-              <small id="run-schedule-hint">{{ scheduledStart.error || 'The scheduler applies the template settings to a free device of the required type.' }}</small>
-            </label>
-            <label v-if="isScheduled" class="field schedule-field">
-              <span>Device wait after scheduled start (minutes)</span>
-              <input v-model="deviceGraceMinutes" type="number" min="0" :max="maxTimingMinutes" step="1" :aria-invalid="Boolean(deviceGraceError)" aria-describedby="run-device-wait-hint" />
-              <small id="run-device-wait-hint">{{ deviceGraceError || 'If a compatible device stays unavailable, the scheduler cancels the run when this wait ends. Enter 0 to cancel immediately.' }}</small>
-            </label>
-            <fieldset class="run-mode">
-              <legend>Stop</legend>
-              <label><input v-model="stopMode" type="radio" name="run-stop-mode" value="manual" />Stop manually</label>
-              <label><input v-model="stopMode" type="radio" name="run-stop-mode" value="duration" />Stop after a duration</label>
-            </fieldset>
-            <label v-if="stopMode === 'duration'" class="field schedule-field">
-              <span>Run duration (minutes)</span>
-              <input v-model="durationMinutes" type="number" min="1" :max="maxTimingMinutes" step="1" :aria-invalid="Boolean(durationError)" aria-describedby="run-duration-hint" />
-              <small id="run-duration-hint">{{ durationError || 'Enter whole minutes. The timer starts when the first data arrives and continues during data gaps. You can stop early.' }}</small>
-            </label>
           </section>
 
           <div v-if="submitError" class="form-notice" role="alert">
@@ -1265,8 +1337,7 @@ watch(() => props.templateId, () => load());
   font-size: var(--fs-lg);
 }
 .run-banner p,
-.section-heading p,
-.sink-caption {
+.section-heading p {
   margin-top: var(--space-1);
   color: var(--muted);
   font-size: var(--fs-sm);
@@ -1292,9 +1363,66 @@ watch(() => props.templateId, () => load());
 .section-heading code {
   overflow-wrap: anywhere;
 }
+.dataflow-heading {
+  align-items: center;
+  flex-wrap: wrap;
+}
 .metadata-grid {
   max-width: none;
   grid-template-columns: repeat(2, minmax(0, 1fr));
+  margin-bottom: var(--space-4);
+}
+.metadata-grid .field > label {
+  font-size: 0.72rem;
+  font-weight: 700;
+}
+.pvfs-option,
+.pvfs-option label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+.pvfs-option label {
+  cursor: pointer;
+}
+.pvfs-option {
+  flex-wrap: wrap;
+}
+.pvfs-help-space {
+  position: relative;
+  flex: 1 1 17rem;
+  min-width: 0;
+}
+.pvfs-help {
+  width: fit-content;
+}
+.pvfs-option input {
+  accent-color: var(--accent);
+}
+#pvfs-segment-help {
+  position: absolute;
+  z-index: 1;
+  inset-block-start: 0;
+  inset-inline-start: 34px;
+  width: min(26rem, calc(100% - 34px));
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-1);
+  margin: 0;
+  padding: var(--space-3);
+  border: 1px solid var(--border-card);
+  border-radius: var(--radius-md);
+  background: var(--surface-card);
+  box-shadow: var(--shadow-sm);
+  font-size: var(--fs-sm);
+}
+#pvfs-segment-help p {
+  margin: 0;
+}
+#pvfs-segment-help .icon-button {
+  flex: none;
+  width: 24px;
+  height: 24px;
 }
 .flow-stack {
   display: grid;
@@ -1364,8 +1492,8 @@ watch(() => props.templateId, () => load());
 .sink-heading {
   margin-top: var(--space-4) !important;
 }
-.sink-caption {
-  margin-bottom: var(--space-3);
+.sink-table-wrap {
+  margin-top: var(--space-2);
 }
 /* The sink table holds an absolute path, which under `table-layout: auto` sizes
    its column to the whole string and forces the table past the dialog. Fixed
@@ -1472,10 +1600,14 @@ watch(() => props.templateId, () => load());
   flex: 0 0 auto;
   color: var(--muted);
 }
-.run-mode {
-  display: grid;
+.run-mode,
+.duration-field {
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: var(--space-3);
+}
+.run-mode {
+  display: grid;
+  margin: 0;
   padding: 0;
   border: 0;
 }
@@ -1504,9 +1636,21 @@ watch(() => props.templateId, () => load());
   margin-top: 0.18rem;
   accent-color: var(--accent);
 }
-.schedule-field {
-  max-width: 24rem;
+.schedule-row,
+.duration-field {
+  display: grid;
+  gap: var(--space-3);
   margin-top: var(--space-4);
+}
+.schedule-row {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 16rem), 1fr));
+  align-items: start;
+}
+.duration-field {
+  align-items: center;
+}
+.duration-field > span {
+  grid-column: 1 / -1;
 }
 .notice-detail {
   display: block;
@@ -1561,7 +1705,8 @@ watch(() => props.templateId, () => load());
   .metadata-grid {
     grid-template-columns: 1fr;
   }
-  .run-mode {
+  .run-mode,
+  .duration-field {
     grid-template-columns: 1fr;
   }
   .start-run > footer {

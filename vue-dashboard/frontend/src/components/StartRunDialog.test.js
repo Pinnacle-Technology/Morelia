@@ -7,6 +7,7 @@ import * as templates from "../templates-api";
 import * as planner from "../template-planner-api";
 import * as devices from "../devices-api";
 import * as filesystem from "../filesystem-api";
+import * as experiments from "../experiments-api";
 import * as sessions from "../session-api";
 import {
   buildTemplateRunPayload,
@@ -56,6 +57,7 @@ describe("opening the run dialog", () => {
     vi.stubGlobal("window", { addEventListener() {}, removeEventListener() {} });
     vi.spyOn(templates, "loadSessionTemplate").mockResolvedValue(template);
     vi.spyOn(templates, "loadDeviceTemplates").mockResolvedValue([]);
+    vi.spyOn(experiments, "loadExperiments").mockResolvedValue([{ id: "exp-7", name: "Sleep study" }]);
     vi.spyOn(filesystem, "browseDirectories").mockResolvedValue({ path: "C:/runs", exists: true, writable: true });
     vi.spyOn(sessions, "loadSessionNameSuggestion").mockResolvedValue("Run 1");
     const renderer = createRenderer({
@@ -86,10 +88,12 @@ describe("opening the run dialog", () => {
     expect(searching).toContain("Cortex recording");
     expect(searching).toContain("Searching for devices…");
     expect(searching).toContain("Sink filename");
+    expect(searching).toMatch(/<option value="exp-7"[^>]*>\s*Sleep study\s*<\/option>/);
     expect(searching).not.toContain("No free device");
     expect(form.submitDisabled).toBe(true);
     expect(pool).not.toHaveBeenCalled();
     form.name = "Edited during scan";
+    form.experimentId = "exp-7";
     form.setSinkName(0, 0, "my-recording");
     form.openFolderPicker(0, 0);
     await form.chooseFolder("D:/recordings");
@@ -110,6 +114,7 @@ describe("opening the run dialog", () => {
     expect(form.sinkLocation(0, 0)).toBe("D:/recordings/my-recording.csv");
     expect(form.name).toBe("Edited during scan");
     expect(form.submitDisabled).toBe(false);
+    expect(form.payload().experiment_id).toBe("exp-7");
   });
 
   it("skips device discovery when the template cannot run", async () => {
@@ -118,6 +123,41 @@ describe("opening the run dialog", () => {
     await vi.waitFor(() => expect(form.stale).toBe(true));
     expect(plan).not.toHaveBeenCalled();
     expect(form.submitDisabled).toBe(true);
+  });
+
+  it("applies one folder to all file outputs and allows individual overrides", async () => {
+    const flows = Array.from({ length: 20 }, (_, index) => ({
+      ...selected.content.device_flows[0],
+      sinks: [
+        { sink_type: "plot", sink_name: "live" },
+        { sink_type: "csv", sink_location: "C:/original/" + index },
+        { sink_type: "edf", sink_location: "C:/other" },
+      ],
+    }));
+    vi.spyOn(planner, "loadAssignmentPlan").mockResolvedValue({ assignments: [] });
+    vi.spyOn(devices, "loadDevicePool").mockResolvedValue({ devices: [] });
+    const form = mount({ ...selected, content: { ...selected.content, device_flows: flows } });
+    await vi.waitFor(() => expect(form.loadState).toBe("ready"));
+    const plotFolder = form.sinkEdit(0, 0).folder;
+    for (const { flowIndex } of form.assignments) {
+      form.setSinkName(flowIndex, 1, "recording-" + flowIndex);
+      form.setSinkName(flowIndex, 2, "signals-" + flowIndex);
+    }
+
+    form.folderPickerTarget = "all";
+    await form.chooseFolder("D:/experiment");
+    for (const { flowIndex } of form.assignments) {
+      expect(form.sinkLocation(flowIndex, 1)).toBe("D:/experiment/recording-" + flowIndex + ".csv");
+      expect(form.sinkLocation(flowIndex, 2)).toBe("D:/experiment/signals-" + flowIndex + ".edf");
+      expect(form.sinkEdit(flowIndex, 0).folder).toBe(plotFolder);
+    }
+    form.setSinkName(1, 1, "recording-0");
+    expect(form.blockedReason).toContain("Two outputs use D:/experiment/recording-0.csv");
+    form.openFolderPicker(1, 1);
+    await form.chooseFolder("D:/separate");
+    expect(form.blockedReason).not.toContain("Two outputs");
+    expect(form.sinkLocation(1, 1)).toBe("D:/separate/recording-0.csv");
+    expect(form.sinkLocation(0, 1)).toBe("D:/experiment/recording-0.csv");
   });
 });
 

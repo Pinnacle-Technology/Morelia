@@ -30,6 +30,7 @@ function openRunAndDetail(initialTemplate) {
     else if (url.endsWith("/assignment-plan")) body = { assignments: [], unresolved_requirements: [] };
     else if (url.includes("/session-template-sources/")) body = { toml: "# current source" };
     else if (url === "/api/v1/device-templates") body = [];
+    else if (url === "/api/v1/experiments?include_archived=false") body = [];
     else if (url === "/api/v1/devices/pool") body = { devices: [] };
     else if (url === "/api/v1/filesystem/directories") body = { path: "C:/runs" };
     else if (url.startsWith("/api/v1/sessions/name-suggestion?")) body = { name: "Next run" };
