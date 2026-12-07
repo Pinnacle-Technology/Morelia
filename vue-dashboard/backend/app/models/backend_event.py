@@ -34,4 +34,8 @@ class BackendEvent(db.Model):
         ),
         db.UniqueConstraint("report_id", name="uq_backend_events_report_id"),
         db.Index("ix_backend_events_session_id_id", "session_id", "id"),
+        db.Index(
+            "ix_backend_events_session_phase", "session_id", "event_type", "id", "phase",
+            sqlite_where=phase.is_not(None),
+        ),
     )

@@ -15,11 +15,12 @@ export function isSessionActivityEvent(event) {
   return SESSION_ACTIVITY_EVENT_TYPE_SET.has(event?.type) && Boolean(event?.data?.activity);
 }
 
-export function buildSessionEventsUrl({ apiBase = "", sessionId, after = null } = {}) {
+export function buildSessionEventsUrl({ apiBase = "", sessionId, after = null, recent = null } = {}) {
   if (sessionId == null) throw new Error("sessionId is required");
   const base = String(apiBase).replace(/\/$/, "");
   const params = new URLSearchParams();
   if (after != null) params.set("after", String(after));
+  else if (recent != null) params.set("recent", String(recent));
   const query = params.toString();
   return `${base}/api/v1/sessions/${encodeURIComponent(sessionId)}/events${query ? `?${query}` : ""}`;
 }
@@ -62,7 +63,9 @@ export function createSessionEventStream({ sessionId, apiBase = "", EventSourceI
     if (!EventSourceImpl) { setState(SessionEventState.UNAVAILABLE, "EventSource is unavailable in this browser"); return; }
     setState(reconnects ? SessionEventState.RECONNECTING : SessionEventState.CONNECTING);
     const mine = generation;
-    try { source = new EventSourceImpl(buildSessionEventsUrl({ apiBase, sessionId: activeSessionId, after: lastId })); }
+    try { source = new EventSourceImpl(buildSessionEventsUrl({
+      apiBase, sessionId: activeSessionId, after: lastId, recent: Math.min(maxEvents, MAX_SESSION_EVENTS),
+    })); }
     catch (error) { setState(SessionEventState.UNAVAILABLE, error?.message ?? "Could not open activity stream"); return; }
     source.onopen = () => { if (mine === generation && !closed) setState(SessionEventState.LIVE); };
     source.onmessage = (event) => handle(event, mine);

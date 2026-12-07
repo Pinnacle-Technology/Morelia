@@ -27,6 +27,7 @@ it("deduplicates replayed ids, bounds events, and closes on stop/retarget", () =
   const stream = createSessionEventStream({ sessionId: 7, EventSourceImpl: FakeEventSource, maxEvents: 2, onChange: (value) => changes.push(value) });
   stream.start();
   const source = FakeEventSource.instances[0];
+  expect(source.url).toBe("/api/v1/sessions/7/events?recent=2");
   source.emit("runtime.report", { sequence: 1 }, 1);
   source.emit("runtime.report", { sequence: 1 }, 1);
   source.emit("runtime.report", { sequence: 2 }, 2);
@@ -34,7 +35,7 @@ it("deduplicates replayed ids, bounds events, and closes on stop/retarget", () =
   expect(stream.getSnapshot().events.map((event) => event.id)).toEqual(["2", "3"]);
   stream.retarget(8);
   expect(source.closed).toBe(true);
-  expect(FakeEventSource.instances[1].url).toBe("/api/v1/sessions/8/events");
+  expect(FakeEventSource.instances[1].url).toBe("/api/v1/sessions/8/events?recent=2");
   stream.stop();
   expect(FakeEventSource.instances[1].closed).toBe(true);
   expect(changes.at(-1).state).toBe("stopped");

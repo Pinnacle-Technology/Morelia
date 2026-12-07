@@ -42,19 +42,19 @@ def _parse_cursor(value: str | None) -> int | None:
     return cursor
 
 
-def _request_cursor() -> int:
-    """Resolve the reconnect cursor from query or header.
-
-    ``?after=`` is an explicit URL override and wins over the standard
-    ``Last-Event-ID`` reconnect header. If neither parses, fall back to the
-    original live stream behavior from cursor zero.
-    """
+def _request_cursor(session_id: int) -> int:
+    """Resume at an explicit cursor or start with the requested recent history."""
     query_cursor = _parse_cursor(request.args.get("after"))
     if query_cursor is not None:
         return query_cursor
     header_cursor = _parse_cursor(request.headers.get("Last-Event-ID"))
     if header_cursor is not None:
         return header_cursor
+    if "recent" in request.args:
+        count = _parse_cursor(request.args["recent"])
+        if count is None or not 1 <= count <= 500:
+            abort(400, message="recent must be an integer between 1 and 500.")
+        return BackendEventRepository().cursor_before_recent(session_id, count)
     return 0
 
 
@@ -95,7 +95,8 @@ def _sse_generator(
                 yield ": heartbeat\n\n"
                 last_hb = now
 
-            time.sleep(poll_interval)
+            if len(rows) < _BATCH_LIMIT:
+                time.sleep(poll_interval)
     except GeneratorExit:
         pass  # client disconnected — generator exits cleanly
 
@@ -143,7 +144,7 @@ def stream_events(session_id: int):
         stream_with_context(
             _sse_generator(
                 session_id,
-                after_id=_request_cursor(),
+                after_id=_request_cursor(session_id),
                 poll_interval=poll_interval,
                 heartbeat_interval=heartbeat_interval,
             )

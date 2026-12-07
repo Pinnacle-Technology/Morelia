@@ -173,6 +173,13 @@ class BackendEventRepository:
             .limit(1)
         ).first()
 
+    def cursor_before_recent(self, session_id: int, count: int) -> int:
+        """Find the cursor immediately before this session's newest events."""
+        return db.session.scalar(
+            db.select(BackendEvent.id).where(BackendEvent.session_id == session_id)
+            .order_by(BackendEvent.id.desc()).offset(count).limit(1)
+        ) or 0
+
     def since(self, session_id: int, after_id: int, limit: int) -> list[BackendEvent]:
         """Return events for a session with id > after_id, ascending by id."""
         return list(

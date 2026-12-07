@@ -91,6 +91,7 @@ tests/
 !/tests/vue-dashboard/backend/test_session_completion.py
 !/tests/vue-dashboard/backend/test_start_retry_admission.py
 !/tests/vue-dashboard/backend/test_start_retry_races.py
+!/tests/vue-dashboard/backend/test_session_event_replay.py
 !/tests/vue-dashboard/backend/test_completion_migration.py
 !/tests/vue-dashboard/backend/test_stop_completion_oracle.py
 !/tests/vue-dashboard/backend/test_pvfs_finalization.py
