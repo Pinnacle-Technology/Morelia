@@ -33,13 +33,11 @@ def incident() -> None:
 @click.option("--status", default=None, help="Filter by status (open/acknowledged/resolved).")
 def list_command(session_id: int, status: str | None) -> None:
     """List incidents for a session from the daemon."""
-    path = f"/api/v1/incidents?session={session_id}"
+    query: dict[str, object] = {"session": session_id}
     if status is not None:
-        path = f"{path}&status={status}"
+        query["status"] = status
     try:
-        response = DaemonClient().get(path)
-        if not isinstance(response, list):
-            raise DaemonError("Invalid daemon response", "Incident list response must be a list.")
+        response = DaemonClient().list_items("/api/v1/incidents", query)
     except (DaemonUnavailable, DaemonError) as exc:
         exit_with_error(exc)
 

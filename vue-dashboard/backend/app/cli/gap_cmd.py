@@ -34,9 +34,7 @@ def gap() -> None:
 def list_command(session_id: int) -> None:
     """List recovery gaps for a session from the daemon."""
     try:
-        response = DaemonClient().get(f"/api/v1/gaps?session={session_id}")
-        if not isinstance(response, list):
-            raise DaemonError("Invalid daemon response", "Gap list response must be a list.")
+        response = DaemonClient().list_items("/api/v1/gaps", {"session": session_id})
     except (DaemonUnavailable, DaemonError) as exc:
         exit_with_error(exc)
 

@@ -7,6 +7,7 @@ from collections.abc import Callable, Iterator, Mapping
 from dataclasses import dataclass
 from typing import Any, Protocol
 from urllib.error import HTTPError, URLError
+from urllib.parse import urlencode
 from urllib.request import Request, urlopen
 
 from app.config import get_config
@@ -193,6 +194,24 @@ class DaemonClient:
 
     def get(self, path: str) -> Any:
         return self._request("GET", path, None)
+
+    def list_items(self, path: str, query: dict[str, object]) -> list:
+        items = []
+        seen = set()
+        while True:
+            page = self.get(f"{path}?{urlencode(query)}")
+            if isinstance(page, list):
+                return items + page
+            if not isinstance(page, dict) or not isinstance(page.get("items"), list):
+                raise DaemonError("Invalid daemon response", "Expected a page of items.")
+            items.extend(page["items"])
+            if not page.get("has_more"):
+                return items
+            cursor = page.get("next_cursor")
+            if not isinstance(cursor, str) or not cursor or cursor in seen:
+                raise DaemonError("Invalid daemon response", "Invalid next page cursor.")
+            seen.add(cursor)
+            query = {**query, "cursor": cursor}
 
     def post(self, path: str, payload: Mapping[str, object]) -> Any:
         return self._request("POST", path, payload)

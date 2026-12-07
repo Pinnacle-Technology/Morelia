@@ -76,6 +76,16 @@ def json_response(status_code: int, payload: Mapping[str, object]) -> DaemonHttp
     )
 
 
+def test_list_items_follows_cursor_without_losing_session_filter(monkeypatch):
+    client = DaemonClient()
+    pages = {
+        "/api/v1/gaps?session=3": {"items": [1], "has_more": True, "next_cursor": "a+b"},
+        "/api/v1/gaps?session=3&cursor=a%2Bb": {"items": [2], "has_more": False},
+    }
+    monkeypatch.setattr(client, "get", pages.__getitem__)
+    assert client.list_items("/api/v1/gaps", {"session": 3}) == [1, 2]
+
+
 def test_get_parses_json_response() -> None:
     transport = FakeTransport(json_response(200, {"ok": True}))
     client = DaemonClient(base_url="http://127.0.0.1:5000", transport=transport)

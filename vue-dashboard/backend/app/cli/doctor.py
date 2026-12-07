@@ -134,7 +134,7 @@ def collect_migration_line() -> str:
 def collect_daemon_line() -> str:
     try:
         client = DaemonClient()
-        client.get("/openapi.json")
+        client.get("/health")
     except DaemonUnavailable as exc:
         return f"daemon: unavailable ({_daemon_base_url(exc)})"
     except Exception as exc:  # noqa: BLE001 - daemon probe is informational only

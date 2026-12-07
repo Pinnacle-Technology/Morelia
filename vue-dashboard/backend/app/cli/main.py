@@ -40,3 +40,7 @@ def main() -> None:
 
 
 __all__ = ["main", "pinnacle"]
+
+
+if __name__ == "__main__":
+    main()
