@@ -101,10 +101,8 @@ class PortIO :
             if port.startswith('COM'):
                 # assume that 'port' is the full name  
                 name = port.split(' ')[0]
-            elif port.startswith('/dev/tty'):
-                # /dev/tty is for Linux
-                # assume that 'port' is the full name  
-                name = port.split(' ')[0]
+            elif port.startswith('/dev/'):
+                name = port.partition(' - ')[0]
             else : 
                 # assume that 'port' is just the number 
                 name = 'COM' + port

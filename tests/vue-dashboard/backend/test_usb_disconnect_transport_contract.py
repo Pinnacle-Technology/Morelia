@@ -1,8 +1,13 @@
 import ast
 from pathlib import Path
+import sys
 import uuid
 
 import pytest
+
+if sys.platform != "win32":
+    pytest.skip("Exercises the Windows ftd2xx driver's native exceptions", allow_module_level=True)
+
 from ftd2xx import ftd2xx
 from ftd2xx.defines import Status
 

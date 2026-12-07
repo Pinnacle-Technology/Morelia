@@ -28,6 +28,7 @@ ENDPOINT = {
 
 @pytest.mark.parametrize("worker_alive", [None, False, True])
 @pytest.mark.parametrize("presence", [False, True, None])
+@pytest.mark.skipif(sys.platform != "win32", reason="Requires the Windows ftd2xx exception type")
 def test_native_recovery_probes_present_serial_after_owner_release(usb, monkeypatch, worker_alive, presence):
     from ftd2xx.ftd2xx import DeviceError
 

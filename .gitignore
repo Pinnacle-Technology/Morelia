@@ -79,6 +79,9 @@ tests/
 # Keep the hardware diagnostic regression test visible without exposing test outputs.
 !/tests/
 /tests/*
+!/tests/Devices/
+/tests/Devices/*
+!/tests/Devices/test_serial_ports.py
 !/tests/vue-dashboard/
 /tests/vue-dashboard/*
 !/tests/vue-dashboard/backend/
