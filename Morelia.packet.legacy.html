@@ -9,6 +9,7 @@
   <title>Morelia.packet.legacy package &mdash; Morelia v1.6.1 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
       <link rel="stylesheet" type="text/css" href="_static/style.css?v=908fd7fe" />
 
   
@@ -120,13 +121,13 @@ binaryData (bytes): Variable length binary datafrom the packet.</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Binary.PacketBinary.BinaryLength">
 <span class="sig-name descname"><span class="pre">BinaryLength</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Binary.PacketBinary.BinaryLength" title="Link to this definition"></a></dt>
 <dd><p>Translate the binary ASCII encoding of the binary data length         into a readable integer</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>int: Integer of the binary data length.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>int: Integer of the binary data length.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -148,15 +149,15 @@ Exception: A standard binary packet must have an ETX before the binary bytes.</p
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Binary.PacketBinary.GetBinaryData">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">GetBinaryData</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pkt</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Binary.PacketBinary.GetBinaryData" title="Link to this definition"></a></dt>
 <dd><p>Gets the binary data from a POD packet.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>pkt (bytes): Bytes string containing a POD packet.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bytes: Bytes string containg binary data.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -165,15 +166,15 @@ Exception: A standard binary packet must have an ETX before the binary bytes.</p
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Binary.PacketBinary.GetBinaryLength">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">GetBinaryLength</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pkt</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Binary.PacketBinary.GetBinaryLength" title="Link to this definition"></a></dt>
 <dd><p>Gets the length, or number of bytes, of the binary data in a POD packet.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>pkt (bytes): Bytes string containing a POD packet.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bytes: Bytes string of the length of the binary data.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -182,13 +183,13 @@ Exception: A standard binary packet must have an ETX before the binary bytes.</p
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Binary.PacketBinary.GetMinimumLength">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">GetMinimumLength</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Binary.PacketBinary.GetMinimumLength" title="Link to this definition"></a></dt>
 <dd><p>Gets the number of bytes in the smallest possible packet.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>int: integer representing the minimum length of a binary POD                 command packet. Format is STX (1 byte) + command number (4 bytes) + length                 of binary (4 bytes) + checksum (2 bytes) + ETX (1 bytes) + binary (LENGTH                 bytes) + checksum (2 bytes) + ETX (1 bytes)</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>int: integer representing the minimum length of a binary POD                 command packet. Format is STX (1 byte) + command number (4 bytes) + length                 of binary (4 bytes) + checksum (2 bytes) + ETX (1 bytes) + binary (LENGTH                 bytes) + checksum (2 bytes) + ETX (1 bytes)</p>
 </dd>
 </dl>
 </dd></dl>
@@ -197,13 +198,13 @@ Exception: A standard binary packet must have an ETX before the binary bytes.</p
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Binary.PacketBinary.TranslateAll">
 <span class="sig-name descname"><span class="pre">TranslateAll</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Binary.PacketBinary.TranslateAll" title="Link to this definition"></a></dt>
 <dd><p>Builds a dictionary containing all parts of the POD packet in readable values.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>dict[str,Any]: Dictionary with the command number, binary packet length,                 and binary data.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-data docutils literal notranslate"><span class="pre">Any</span></code>]</span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>dict[str,Any]: Dictionary with the command number, binary packet length,                 and binary data.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -212,13 +213,13 @@ Exception: A standard binary packet must have an ETX before the binary bytes.</p
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Binary.PacketBinary.UnpackAll">
 <span class="sig-name descname"><span class="pre">UnpackAll</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Binary.PacketBinary.UnpackAll" title="Link to this definition"></a></dt>
 <dd><p>Builds a dictionary containing all parts of the POD packet in bytes.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>dict[str,bytes]: Dictionary with the command number, binary packet length,                 and binary data.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code>]</span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>dict[str,bytes]: Dictionary with the command number, binary packet length,                 and binary data.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -243,11 +244,6 @@ commandNumber (bytes | None): Command number from the Pod packet.</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.ASCIIbytesToInt_Split">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">ASCIIbytesToInt_Split</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">msg</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">keepTopBits</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutBottomBits</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.ASCIIbytesToInt_Split" title="Link to this definition"></a></dt>
 <dd><p>Converts a specific bit range in an ASCII-encoded bytes object to an integer.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>msg (bytes): Bytes message holding binary information to be converted into an integer.
 keepTopBits (int): Integer position of the msb of desired bit range.
@@ -256,22 +252,27 @@ cutBottomBits (int): Integer number of lsb to remove.</p>
 <dt>Returns:</dt><dd><p>int: Integer result from the ASCII-encoded bytes message in a given bit range.</p>
 </dd>
 </dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.AsciiBytesToInt">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">AsciiBytesToInt</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">msg_b</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">signed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.AsciiBytesToInt" title="Link to this definition"></a></dt>
 <dd><p>Converts a ASCII-encoded bytes message into an integer.  It does this using a base-16         conversion. If the message is signed and the msb is ‘1’, the integer will be converted to         it’s negative 2’s complement.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>msg_b (bytes): Bytes message to be converted to an integer. The bytes must be base-16 or                 the conversion will fail. 
 signed (bool, optional): True if the message is signed, false if unsigned. Defaults to False.</p>
 </dd>
 <dt>Returns:</dt><dd><p>int: Integer result from the ASCII-encoded byte conversion.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -280,11 +281,6 @@ signed (bool, optional): True if the message is signed, false if unsigned. Defau
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.BinaryBytesToInt">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">BinaryBytesToInt</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">msg</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">byteorder</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'big'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">signed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.BinaryBytesToInt" title="Link to this definition"></a></dt>
 <dd><p>Converts binary-encoded bytes into an integer.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>msg (bytes): Bytes message holding binary information to be converted into an integer.
 byteorder (str, optional): Ordering of bytes. ‘big’ for big endian and ‘little’ for little                 endian. Defaults to ‘big’.
@@ -293,17 +289,17 @@ signed (bool, optional): Boolean flag to mark if the msg is signed (True) or uns
 <dt>Returns:</dt><dd><p>int: Integer result from the binary-encoded bytes message.</p>
 </dd>
 </dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.BinaryBytesToInt_Split">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">BinaryBytesToInt_Split</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">msg</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">keepTopBits</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">cutBottomBits</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">byteorder</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">'big'</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">signed</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">False</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.BinaryBytesToInt_Split" title="Link to this definition"></a></dt>
 <dd><p>Converts a specific bit range in a binary-encoded bytes object to an integer.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>msg (bytes): Bytes message holding binary information to be converted into an integer.
 keepTopBits (int): Integer position of the msb of desired bit range.
@@ -312,6 +308,11 @@ byteorder (str, optional): Ordering of bytes. ‘big’ for big endian and ‘li
 signed (bool, optional): Boolean flag to mark if the msg is signed (True) or unsigned (False).                 Defaults to False.</p>
 </dd>
 <dt>Returns:</dt><dd><p>int: Integer result from the binary-encoded bytes message in a given bit range.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -333,13 +334,13 @@ Exception: Packet must end in ETX</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.CommandNumber">
 <span class="sig-name descname"><span class="pre">CommandNumber</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.CommandNumber" title="Link to this definition"></a></dt>
 <dd><p>Translate the binary ASCII encoding into a readable integer</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>int: Integer of the command number.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>int: Integer of the command number.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -348,13 +349,13 @@ Exception: Packet must end in ETX</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.ETX">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">ETX</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.ETX" title="Link to this definition"></a></dt>
 <dd><p>Get end-of-transmission (ETX) character in bytes. ETX marks the end byte of a POD Packet.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bytes: Bytes for ETX(0x03).</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bytes: Bytes for ETX(0x03).</p>
 </dd>
 </dl>
 </dd></dl>
@@ -363,15 +364,15 @@ Exception: Packet must end in ETX</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.GetCommandNumber">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">GetCommandNumber</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">pkt</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.GetCommandNumber" title="Link to this definition"></a></dt>
 <dd><p>Gets the command number bytes from a POD packet.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>pkt (bytes): Bytes string containing a POD packet. Should begin with STX and                 end with ETX.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bytes|None: Bytes string of the command number, if available.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -380,13 +381,13 @@ Exception: Packet must end in ETX</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.GetMinimumLength">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">GetMinimumLength</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.GetMinimumLength" title="Link to this definition"></a></dt>
 <dd><p>Gets the number of bytes in the smallest possible packet; STX (1 byte) +         something + ETX (1 byte).</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>int: integer representing the minimum length of a generic bytes string.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>int: integer representing the minimum length of a generic bytes string.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -395,13 +396,13 @@ Exception: Packet must end in ETX</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.HasCommandNumber">
 <span class="sig-name descname"><span class="pre">HasCommandNumber</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.HasCommandNumber" title="Link to this definition"></a></dt>
 <dd><p>Checks if the packet has a command number.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bool: True if the packet has a command number, False otherwise.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bool: True if the packet has a command number, False otherwise.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -410,13 +411,13 @@ Exception: Packet must end in ETX</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.HasCommands">
 <span class="sig-name descname"><span class="pre">HasCommands</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.HasCommands" title="Link to this definition"></a></dt>
 <dd><p>Checks if the Packet instance has commands set.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bool: True if the commands have been set, false otherwise.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bool: True if the commands have been set, false otherwise.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -427,16 +428,16 @@ Exception: Packet must end in ETX</p>
 <dd><p>Converts an integer value into ASCII-encoded bytes.</p>
 <p>First, it converts the integer value into a usable uppercase hexadecimal string. Then it converts         the ASCII code for each character into bytes. Lastly, it ensures that the final message is the         desired length.</p>
 <p>Example: if value=2 and numBytes=4, the returned ASCII will show b’0002’, which is         ‘0x30 0x30 0x30 0x32’ in bytes. Uses the 2’s complement if the val is negative.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>value (int): Integer value to be converted into ASCII-encoded bytes.
 numChars (int): Number characters to be the length of the ASCII-encoded message.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bytes: Bytes that are ASCII-encoded conversions of the value parameter.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -445,13 +446,13 @@ numChars (int): Number characters to be the length of the ASCII-encoded message.
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.STX">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">STX</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.STX" title="Link to this definition"></a></dt>
 <dd><p>Get start-of-transmission (STX) character in bytes. STX marks the starting byte of a POD Packet.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bytes: Bytes for STX (0x02).</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bytes: Bytes for STX (0x02).</p>
 </dd>
 </dl>
 </dd></dl>
@@ -460,15 +461,15 @@ numChars (int): Number characters to be the length of the ASCII-encoded message.
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.TranslateAll">
 <span class="sig-name descname"><span class="pre">TranslateAll</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.TranslateAll" title="Link to this definition"></a></dt>
 <dd><p>Builds a dictionary containing all parts of the POD packet in readable values.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-data docutils literal notranslate"><span class="pre">Any</span></code>]</span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Raises:</dt><dd><p>Exception: Nothing to translate.</p>
 </dd>
 <dt>Returns:</dt><dd><p>dict[str,Any]: Dictionary with the command number.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-data docutils literal notranslate"><span class="pre">Any</span></code>]</span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -477,16 +478,16 @@ numChars (int): Number characters to be the length of the ASCII-encoded message.
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.TwosComplement">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">TwosComplement</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">val</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">nbits</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.TwosComplement" title="Link to this definition"></a></dt>
 <dd><p>Gets the 2’s complement of the argument value (negative int).</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>val (int): Negative value to be complemented.
 nbits (int): Number of bits in the value.</p>
 </dd>
 <dt>Returns:</dt><dd><p>int: Integer of the 2’s complement for the val.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -495,15 +496,15 @@ nbits (int): Number of bits in the value.</p>
 <dt class="sig sig-object py" id="Morelia.packet.legacy.Packet.Packet.UnpackAll">
 <span class="sig-name descname"><span class="pre">UnpackAll</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.packet.legacy.Packet.Packet.UnpackAll" title="Link to this definition"></a></dt>
 <dd><p>Builds a dictionary containing all parts of the POD packet in bytes.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code>]</span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Raises:</dt><dd><p>Exception: Nothing to unpack.</p>
 </dd>
 <dt>Returns:</dt><dd><p>dict[str,bytes]: Dictionary with the command number.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code>]</span></p>
 </dd>
 </dl>
 </dd></dl>

@@ -9,6 +9,7 @@
   <title>Morelia.Devices package &mdash; Morelia v1.6.1 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
       <link rel="stylesheet" type="text/css" href="_static/style.css?v=908fd7fe" />
 
   
@@ -159,7 +160,7 @@ packets and packet interpretation. This is the parent class for any device that 
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>port</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Serial port to be opened. For COM ports: “COM9” or 9. For D2XX: serial number string or device index.</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Baud rate of the opened serial port. Default value is 9600.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual Name used to indentify device.</p></li>
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual Name used to indentify device.</p></li>
 <li><p><strong>use_d2xx</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span>) – If True, use FTDI D2XX direct USB communication instead of COM port. Requires pylibftdi. Defaults to False.</p></li>
 </ul>
 </dd>
@@ -190,7 +191,7 @@ property setters discovered via the MRO.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>command_number</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Integer representing the command number. This will be converted into a         4 byte long ASCII-encoded bytes string.</p></li>
-<li><p><strong>payload</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – bytes string containing the payload. Defaults to None.</p></li>
+<li><p><strong>payload</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – bytes string containing the payload. Defaults to None.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
@@ -208,7 +209,7 @@ property setters discovered via the MRO.</p>
 <dd><p>Checks the queue for packets and writes them to the device if they exist.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -263,6 +264,11 @@ message, inverting, and taking the last byte.</p>
 <dt class="sig sig-object py" id="Morelia.Devices.BasicPodProtocol.Pod.device_name">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">device_name</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">str</span></span><a class="headerlink" href="#Morelia.Devices.BasicPodProtocol.Pod.device_name" title="Link to this definition"></a></dt>
 <dd><p>The virtual device name.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Setter accepts<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py method">
@@ -291,7 +297,7 @@ and its subclasses).</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>folder_path</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – Folder in which to save the generated TOML file.</p></li>
-<li><p><strong>filename</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Optional filename; defaults to <code class="docutils literal notranslate"><span class="pre">&lt;device_name&gt;_config.toml</span></code>.</p></li>
+<li><p><strong>filename</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Optional filename; defaults to <code class="docutils literal notranslate"><span class="pre">&lt;device_name&gt;_config.toml</span></code>.</p></li>
 </ul>
 </dd>
 </dl>
@@ -403,7 +409,12 @@ and its subclasses).</p>
 <dl class="py property">
 <dt class="sig sig-object py" id="Morelia.Devices.BasicPodProtocol.Pod.port_inst">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">port_inst</span></span><a class="headerlink" href="#Morelia.Devices.BasicPodProtocol.Pod.port_inst" title="Link to this definition"></a></dt>
-<dd></dd></dl>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Setter accepts<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="Morelia.Devices.SerialPorts.html#Morelia.Devices.SerialPorts.SerialComm.PortIO" title="Morelia.Devices.SerialPorts.SerialComm.PortIO"><code class="xref py py-class docutils literal notranslate"><span class="pre">PortIO</span></code></a> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
+</dd>
+</dl>
+</dd></dl>
 
 <dl class="py method">
 <dt class="sig sig-object py" id="Morelia.Devices.BasicPodProtocol.Pod.read_pod_packet">
@@ -540,7 +551,7 @@ subclasses).</p>
 <li><p><strong>port</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Serial port to be opened. For COM ports: “COM9” or 9. For D2XX: serial number string or device index.</p></li>
 <li><p><strong>preamp_gain</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – A unitless number used to add gain to vlues recived from the preamplifier. Used in converting streaming data from the device into something human-readable. Must be 10 or 100.</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Baud rate of the opened serial port. Default value is 9600.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual name used to indentify device.</p></li>
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual name used to indentify device.</p></li>
 <li><p><strong>use_d2xx</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span>) – If True, use FTDI D2XX direct USB communication instead of COM port. Requires ftd2xx (Windows) or pylibftdi (Linux/Mac). Defaults to False.</p></li>
 </ul>
 </dd>
@@ -635,7 +646,7 @@ One deadline bounds all reads, including resynchronization.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>port</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Serial port to be opened. Used when initializing the COM_io instance.</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Integer baud rate of the opened serial port. Used when initializing the COM_io instance. Defaults to 19200.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual name used to identify device.</p></li>
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual name used to identify device.</p></li>
 </ul>
 </dd>
 </dl>
@@ -798,8 +809,8 @@ and connect to the specified device.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>port</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Serial port to be opened. Used when initializing the COM_io instance.</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Baud rate of the opened serial port. Defaults to 921600 bps.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual name used to identify the device locally.</p></li>
-<li><p><strong>device_serial_number</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Serial number of the remote 8274D device to connect to 
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual name used to identify the device locally.</p></li>
+<li><p><strong>device_serial_number</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Serial number of the remote 8274D device to connect to 
 (printed on device).
 If provided, the device will be automatically located and connected during
 initialization. Defaults to None (no automatic connection).</p></li>
@@ -839,7 +850,7 @@ within the timeout period.</p></li>
 </ul>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -873,10 +884,10 @@ within the timeout period.</p></li>
 <li><p><strong>preamp</strong> (<span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="#Morelia.Devices.preamp.Preamp" title="Morelia.Devices.preamp.Preamp"><code class="xref py py-class docutils literal notranslate"><span class="pre">Preamp</span></code></a></span>) – Device/sensor connected to the the 8401HR.</p></li>
 <li><p><strong>primary_channel_mode</strong> – A tuple containing the mode of operation for each primary channel (EEG/EMG or Biosensor).</p></li>
 <li><p><strong>secondary_channel_modes</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">tuple</span></code>[<a class="reference internal" href="Morelia.packet.html#Morelia.packet.channel_mode.SecondaryChannelMode" title="Morelia.packet.channel_mode.SecondaryChannelMode"><code class="xref py py-class docutils literal notranslate"><span class="pre">SecondaryChannelMode</span></code></a>]</span>) – A tuple containing the mode of operation for each secondary (TTL/AEXT) channel (analog or digital).</p></li>
-<li><p><strong>ss_gain</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">tuple</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code>]</span>) – Tuple storing the second-stage gain for all four channels. Defaults to <code class="docutils literal notranslate"><span class="pre">(None,</span> <span class="pre">None,</span> <span class="pre">None,</span> <span class="pre">None)</span></code>.</p></li>
-<li><p><strong>preamp_gain</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">tuple</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code>]</span>) – Tuple storing the pramplifier gain for all four channels. Defaults to <code class="docutils literal notranslate"><span class="pre">(None,</span> <span class="pre">None,</span> <span class="pre">None,</span> <span class="pre">None)</span></code>.</p></li>
+<li><p><strong>ss_gain</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">tuple</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span>]</span>) – Tuple storing the second-stage gain for all four channels. Defaults to <code class="docutils literal notranslate"><span class="pre">(None,</span> <span class="pre">None,</span> <span class="pre">None,</span> <span class="pre">None)</span></code>.</p></li>
+<li><p><strong>preamp_gain</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">tuple</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span>]</span>) – Tuple storing the pramplifier gain for all four channels. Defaults to <code class="docutils literal notranslate"><span class="pre">(None,</span> <span class="pre">None,</span> <span class="pre">None,</span> <span class="pre">None)</span></code>.</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Integer baud rate of the opened serial port. Used when initializing the COM_io instance. Defaults to 9600.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual name used to indentify device.</p></li>
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual name used to indentify device.</p></li>
 </ul>
 </dd>
 </dl>
@@ -896,7 +907,7 @@ downstream consumers see correct values.</p>
 <dd class="field-even"><p><strong>ValueError</strong> – If <em>model</em> is not found in the registry.</p>
 </dd>
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -1108,7 +1119,7 @@ bytes (decoded via <code class="docutils literal notranslate"><span class="pre">
 <dd class="field-odd"><p><strong>preamp_name</strong> (<span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="#Morelia.Devices.preamp.Preamp" title="Morelia.Devices.preamp.Preamp"><code class="xref py py-class docutils literal notranslate"><span class="pre">Preamp</span></code></a></span>) – Device/sensor for lookup.</p>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>
-<dd class="field-even"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>] | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-even"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>, <code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>] | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 <dt class="field-odd">Returns<span class="colon">:</span></dt>
 <dd class="field-odd"><p>Dictionary with keys A,B,C,D with values of the channel names. Returns None if the device name does not exist.</p>
@@ -1254,6 +1265,11 @@ bytes (decoded via <code class="docutils literal notranslate"><span class="pre">
 <dt class="sig sig-object py" id="Morelia.Devices.PodDevice_8401HR.Pod8401HR.mux_mode">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">mux_mode</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">int</span></span><a class="headerlink" href="#Morelia.Devices.PodDevice_8401HR.Pod8401HR.mux_mode" title="Link to this definition"></a></dt>
 <dd><p>Mux mode state. 0=off, 1=on (toggles EXT1 for 2BIO/3EEG preamps).</p>
+<dl class="field-list simple">
+<dt class="field-odd">Setter accepts<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py property">
@@ -1297,6 +1313,11 @@ bytes (decoded via <code class="docutils literal notranslate"><span class="pre">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">preamp_model</span></span><span class="property"><span class="p"><span class="pre">:</span></span><span class="w"> </span><span class="pre">str</span><span class="w"> </span><span class="p"><span class="pre">|</span></span><span class="w"> </span><span class="pre">None</span></span><a class="headerlink" href="#Morelia.Devices.PodDevice_8401HR.Pod8401HR.preamp_model" title="Link to this definition"></a></dt>
 <dd><p>Currently configured preamp model, or <code class="docutils literal notranslate"><span class="pre">None</span></code> if not set via
 <a class="reference internal" href="#Morelia.Devices.PodDevice_8401HR.Pod8401HR.apply_preamp_config" title="Morelia.Devices.PodDevice_8401HR.Pod8401HR.apply_preamp_config"><code class="xref py py-meth docutils literal notranslate"><span class="pre">apply_preamp_config()</span></code></a>.</p>
+<dl class="field-list simple">
+<dt class="field-odd">Setter accepts<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span></p>
+</dd>
+</dl>
 </dd></dl>
 
 <dl class="py property">
@@ -1454,7 +1475,7 @@ Raises TimeoutError if no data in timeout_sec.</p>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>port</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Serial port to be opened. Used when initializing the COM_io instance.</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Baud rate of the opened serial port. Default value is 9600.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual name used to indentify device.</p></li>
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual name used to indentify device.</p></li>
 </ul>
 </dd>
 </dl>
@@ -1589,7 +1610,7 @@ Raises TimeoutError if no data in timeout_sec.</p>
 <li><p><strong>port</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Serial port to be opened. For COM ports: “COM9” or 9. For D2XX: serial number string or device index.</p></li>
 <li><p><strong>max_sample_rate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Maximum sample rate supported by the device (in Hz).</p></li>
 <li><p><strong>baudrate</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Baud rate of the opened serial port. Default value is 9600.</p></li>
-<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Virtual Name used to indentify device.</p></li>
+<li><p><strong>device_name</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Virtual Name used to indentify device.</p></li>
 <li><p><strong>get_sample_rate_cmd_no</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Command number for the <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">SAMPLE</span> <span class="pre">RATE</span></code> command on the device.</p></li>
 <li><p><strong>set_sample_rate_cmd_no</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">int</span></code></span>) – Command number for the <code class="docutils literal notranslate"><span class="pre">SET</span> <span class="pre">SAMPLE</span> <span class="pre">RATE</span></code> command on the device.</p></li>
 <li><p><strong>use_d2xx</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span>) – If True, use FTDI D2XX direct USB communication instead of COM port. Requires ftd2xx (Windows) or pylibftdi (Linux/Mac). Defaults to False.</p></li>
@@ -1657,7 +1678,7 @@ Raises TimeoutError if no data in timeout_sec.</p>
 <dt class="field-odd">Parameters<span class="colon">:</span></dt>
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>expected_config</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">dict</span></code></span>) – Expected configuration dictionary.</p></li>
-<li><p><strong>skip_keys</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">set</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – Keys to ignore during comparison.</p></li>
+<li><p><strong>skip_keys</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">set</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – Keys to ignore during comparison.</p></li>
 </ul>
 </dd>
 <dt class="field-even">Return type<span class="colon">:</span></dt>

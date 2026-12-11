@@ -9,6 +9,7 @@
   <title>Morelia.Stream.sink package &mdash; Morelia v1.6.1 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
       <link rel="stylesheet" type="text/css" href="_static/style.css?v=908fd7fe" />
 
   
@@ -117,7 +118,7 @@
 <dd class="field-odd"><ul class="simple">
 <li><p><strong>file_path</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – Path to CSV file to write to.</p></li>
 <li><p><strong>pod</strong> (<span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="Morelia.Devices.html#Morelia.Devices.acquisition_device.AcquisitionDevice" title="Morelia.Devices.acquisition_device.AcquisitionDevice"><code class="xref py py-class docutils literal notranslate"><span class="pre">AcquisitionDevice</span></code></a></span>) – POD device data is being streamed from.</p></li>
-<li><p><strong>observe_on_scheduler</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – If set (e.g. “thread_pool”), run flush() on that scheduler so the stream is not blocked by CSV I/O. Optional; queue is unbounded.</p></li>
+<li><p><strong>observe_on_scheduler</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – If set (e.g. “thread_pool”), run flush() on that scheduler so the stream is not blocked by CSV I/O. Optional; queue is unbounded.</p></li>
 </ul>
 </dd>
 </dl>
@@ -152,7 +153,7 @@ signal time, across all channels. EDF integer quantization also applies to zero.
 <li><p><strong>sample_rate</strong> – Sample rate of device being streamed from. Used in setting up EDF file.</p></li>
 <li><p><strong>file_path</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – Path to CSV file to write to.</p></li>
 <li><p><strong>pod</strong> (<span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="Morelia.Devices.html#Morelia.Devices.acquisition_device.AcquisitionDevice" title="Morelia.Devices.acquisition_device.AcquisitionDevice"><code class="xref py py-class docutils literal notranslate"><span class="pre">AcquisitionDevice</span></code></a></span>) – POD device data is being streamed from.</p></li>
-<li><p><strong>observe_on_scheduler</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – If set (e.g. “thread_pool”), run flush() on that scheduler so the stream is not blocked by EDF I/O. Optional; queue is unbounded.</p></li>
+<li><p><strong>observe_on_scheduler</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span>) – If set (e.g. “thread_pool”), run flush() on that scheduler so the stream is not blocked by EDF I/O. Optional; queue is unbounded.</p></li>
 </ul>
 </dd>
 </dl>
@@ -170,7 +171,12 @@ signal time, across all channels. EDF integer quantization also applies to zero.
 <dl class="py property">
 <dt class="sig sig-object py" id="Morelia.Stream.sink.edf_sink.EDFSink.pod">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">pod</span></span><a class="headerlink" href="#Morelia.Stream.sink.edf_sink.EDFSink.pod" title="Link to this definition"></a></dt>
-<dd></dd></dl>
+<dd><dl class="field-list simple">
+<dt class="field-odd">Setter accepts<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="Morelia.Devices.html#Morelia.Devices.acquisition_device.AcquisitionDevice" title="Morelia.Devices.acquisition_device.AcquisitionDevice"><code class="xref py py-class docutils literal notranslate"><span class="pre">AcquisitionDevice</span></code></a></span></p>
+</dd>
+</dl>
+</dd></dl>
 
 </dd></dl>
 
@@ -185,19 +191,31 @@ signal time, across all channels. EDF integer quantization also applies to zero.
 <p>Stream data to InfluxDB for real-time monitoring.</p>
 <p>Non-finite samples retain their timestamp and tags with <code class="docutils literal notranslate"><span class="pre">missing=true</span></code>
 and no numeric value field. Valid samples include <code class="docutils literal notranslate"><span class="pre">missing=false</span></code>.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Parameters<span class="colon">:</span></dt>
-<dd class="field-odd"><ul class="simple">
-<li><p><strong>url</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – URL that points to an InfluxDB server.</p></li>
-<li><p><strong>api_token</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – API token to authenticate to InfluxDB. Needs write permissions.</p></li>
-<li><p><strong>org</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – Organization within InfluxDB to write data to.</p></li>
-<li><p><strong>bucket</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – Bucket within InfluxDB to write data to.</p></li>
-<li><p><strong>measurement</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span>) – Measurement within InfluxDB to write data to.</p></li>
-<li><p><strong>pod</strong> (<span class="sphinx_autodoc_typehints-type"><a class="reference internal" href="Morelia.Devices.html#Morelia.Devices.acquisition_device.AcquisitionDevice" title="Morelia.Devices.acquisition_device.AcquisitionDevice"><code class="xref py py-class docutils literal notranslate"><span class="pre">AcquisitionDevice</span></code></a></span>) – Acquisition device you are streaming data from.</p></li>
-<li><p><strong>observe_on_scheduler</strong> (<span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span>) – If set (e.g. “thread_pool”), run flush() on that scheduler so the stream is not blocked by InfluxDB I/O. Optional; queue is unbounded.</p></li>
-</ul>
+<blockquote>
+<div><dl class="field-list simple">
+<dt class="field-odd">param url<span class="colon">:</span></dt>
+<dd class="field-odd"><p>URL that points to an InfluxDB server.</p>
+</dd>
+<dt class="field-even">param api_token<span class="colon">:</span></dt>
+<dd class="field-even"><p>API token to authenticate to InfluxDB. Needs write permissions.</p>
+</dd>
+<dt class="field-odd">param org<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Organization within InfluxDB to write data to.</p>
+</dd>
+<dt class="field-even">param bucket<span class="colon">:</span></dt>
+<dd class="field-even"><p>Bucket within InfluxDB to write data to.</p>
+</dd>
+<dt class="field-odd">param measurement<span class="colon">:</span></dt>
+<dd class="field-odd"><p>Measurement within InfluxDB to write data to.</p>
+</dd>
+<dt class="field-even">param pod<span class="colon">:</span></dt>
+<dd class="field-even"><p>Acquisition device you are streaming data from.</p>
+</dd>
+<dt class="field-odd">param observe_on_scheduler<span class="colon">:</span></dt>
+<dd class="field-odd"><p>If set (e.g. “thread_pool”), run flush() on that scheduler so the stream is not blocked by InfluxDB I/O. Optional; queue is unbounded.</p>
 </dd>
 </dl>
+</div></blockquote>
 <dl class="py property">
 <dt class="sig sig-object py" id="Morelia.Stream.sink.influx_sink.InfluxSink.api_token">
 <span class="property"><span class="k"><span class="pre">property</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">api_token</span></span><a class="headerlink" href="#Morelia.Stream.sink.influx_sink.InfluxSink.api_token" title="Link to this definition"></a></dt>
@@ -214,7 +232,7 @@ and no numeric value field. Valid samples include <code class="docutils literal 
 <dd><p>Wrapper around <code class="docutils literal notranslate"><span class="pre">self.__exit__</span></code> for use outside of a context manager.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -226,7 +244,7 @@ and no numeric value field. Valid samples include <code class="docutils literal 
 :meta private:</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -248,7 +266,7 @@ and no numeric value field. Valid samples include <code class="docutils literal 
 <dd><p>Wrapper around <code class="docutils literal notranslate"><span class="pre">self.__enter__</span></code> for use outside of a context manager.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -280,7 +298,7 @@ and no numeric value field. Valid samples include <code class="docutils literal 
 <dd><p>Send data to destination (e.g. and EDF file).</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>

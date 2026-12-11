@@ -9,6 +9,7 @@
   <title>Morelia.Devices.SerialPorts package &mdash; Morelia v1.6.1 documentation</title>
       <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
       <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
       <link rel="stylesheet" type="text/css" href="_static/style.css?v=908fd7fe" />
 
   
@@ -115,15 +116,15 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.PortAccess.FindPorts.choose_port">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">choose_port</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">forbidden</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">[]</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.PortAccess.FindPorts.choose_port" title="Link to this definition"></a></dt>
 <dd><p>Systems checks user’s Operating System, and chooses ports accordingly.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>forbidden (list[str], optional): List of port names that the user should                 not use. This may be because these ports are already in use or that                 the port is not a POD device. Defaults to [].</p>
 </dd>
 <dt>Returns:</dt><dd><p>str: String name of the port.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -132,13 +133,13 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.PortAccess.FindPorts.get_all_port_names">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_all_port_names</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.PortAccess.FindPorts.get_all_port_names" title="Link to this definition"></a></dt>
 <dd><p>Finds all the available COM ports on the user’s computer and appends them to an         accessible list.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>list[str]: List containing the names of available COM ports.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">list</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>]</span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>list[str]: List containing the names of available COM ports.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -147,15 +148,15 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.PortAccess.FindPorts.get_select_port_names">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">get_select_port_names</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">forbidden</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">[]</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.PortAccess.FindPorts.get_select_port_names" title="Link to this definition"></a></dt>
 <dd><p>Gets the names of all available ports.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">list</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>]</span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>forbidden (list[str], optional): List of port names that the user should                 not use. This may be because these ports are already in use or that                 the port is not a POD device. Defaults to [].</p>
 </dd>
 <dt>Returns:</dt><dd><p>list[str]: List of port names.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">list</span></code>[<code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code>]</span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -178,15 +179,15 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.build_port_name">
 <span class="property"><span class="k"><span class="pre">static</span></span><span class="w"> </span></span><span class="sig-name descname"><span class="pre">build_port_name</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">port</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.build_port_name" title="Link to this definition"></a></dt>
 <dd><p>Converts the port parameter into the “COM”+&lt;number&gt; format for Windows or         “/dev/tty…”+&lt;number&gt; for Linux.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>port (str | int): Name of a COM port. Can be an integer or string.</p>
 </dd>
 <dt>Returns:</dt><dd><p>str: Name of the COM port.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -197,7 +198,7 @@
 <dd><p>Closes the instance serial port if it is open.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -206,13 +207,13 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.flush">
 <span class="sig-name descname"><span class="pre">flush</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.flush" title="Link to this definition"></a></dt>
 <dd><p>Reset the input and output serial buffer.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bool: True of the buffers are flushed, False otherwise.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bool: True of the buffers are flushed, False otherwise.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -221,13 +222,13 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.get_port_name">
 <span class="sig-name descname"><span class="pre">get_port_name</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.get_port_name" title="Link to this definition"></a></dt>
 <dd><p>Gets the name of the open port.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Returns:</dt><dd><p>str|None: If the serial port is open, it will return a string of the port’s name.                 If the port is closed, it will return None.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">str</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -247,13 +248,13 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.is_serial_closed">
 <span class="sig-name descname"><span class="pre">is_serial_closed</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.is_serial_closed" title="Link to this definition"></a></dt>
 <dd><p>Returns False if the serial instance port is open, True otherwise.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bool:True if the COM port is closed, False otherwise.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bool:True if the COM port is closed, False otherwise.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -262,13 +263,13 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.is_serial_open">
 <span class="sig-name descname"><span class="pre">is_serial_open</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.is_serial_open" title="Link to this definition"></a></dt>
 <dd><p>Returns True if the serial instance port is open, false otherwise.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bool: True if the COM port is open, False otherwise.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bool: True if the COM port is open, False otherwise.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -277,16 +278,16 @@
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.open_serial_port">
 <span class="sig-name descname"><span class="pre">open_serial_port</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">port</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">baudrate</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">9600</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.open_serial_port" title="Link to this definition"></a></dt>
 <dd><p>First, it closes the serial port if it is open. Then, it opens a serial port with a set         baud rate.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>port (str | int): String of the serial port to be opened. 
 baudrate (int, optional): Integer baud rate of the opened serial port. Defaults to 9600.</p>
 </dd>
 <dt>Raises:</dt><dd><p>Exception: Port does not exist.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -295,13 +296,13 @@ baudrate (int, optional): Integer baud rate of the opened serial port. Defaults 
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.purge_rx">
 <span class="sig-name descname"><span class="pre">purge_rx</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.purge_rx" title="Link to this definition"></a></dt>
 <dd><p>Purge RX (receive) buffer only. Useful before starting to read a new packet.</p>
+<dl class="simple">
+<dt>Returns:</dt><dd><p>bool: True if successful, False otherwise.</p>
+</dd>
+</dl>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
 <dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
-<dl class="simple">
-<dt>Returns:</dt><dd><p>bool: True if successful, False otherwise.</p>
 </dd>
 </dl>
 </dd></dl>
@@ -310,11 +311,6 @@ baudrate (int, optional): Integer baud rate of the opened serial port. Defaults 
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.read">
 <span class="sig-name descname"><span class="pre">read</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">numBytes</span></span></em>, <em class="sig-param"><span class="n"><span class="pre">timeout_sec</span></span><span class="o"><span class="pre">=</span></span><span class="default_value"><span class="pre">5</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.read" title="Link to this definition"></a></dt>
 <dd><p>Reads a specified number of bytes from the open serial port.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>numBytes (int): Integer number of bytes to read.
 timeout_sec (int|float, optional): Time in seconds to wait for serial data.                 Defaults to 5.</p>
@@ -322,6 +318,11 @@ timeout_sec (int|float, optional): Time in seconds to wait for serial data.     
 <dt>Raises:</dt><dd><p>TimeoutError: Timeout for serial read.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bytes|None: If the serial port is open, it will return a set number of read bytes.                 If it is closed, it will return None.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -335,7 +336,7 @@ to Windows’ millisecond resolution so tiny deadline changes don’t trigger
 SetCommState/SetCommTimeouts for every fragment of every packet.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -344,13 +345,13 @@ SetCommState/SetCommTimeouts for every fragment of every packet.</p>
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.read_line">
 <span class="sig-name descname"><span class="pre">read_line</span></span><span class="sig-paren">(</span><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.read_line" title="Link to this definition"></a></dt>
 <dd><p>Reads until a new line is read from the open serial port.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Returns:</dt><dd><p>bytes|None: If the serial port is open, it will return a complete read line.                 If closed, it will return None.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -362,7 +363,7 @@ SetCommState/SetCommTimeouts for every fragment of every packet.</p>
 <p><code class="docutils literal notranslate"><span class="pre">read</span></code> keeps its exact-length contract for existing callers.</p>
 <dl class="field-list simple">
 <dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -371,15 +372,15 @@ SetCommState/SetCommTimeouts for every fragment of every packet.</p>
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.read_until">
 <span class="sig-name descname"><span class="pre">read_until</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">eol</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.read_until" title="Link to this definition"></a></dt>
 <dd><p>Reads until a set character from the open serial port.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>eol (bytes): end-of-line character.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bytes|None: If the serial port is open, it will return a read line ending in eol.                 If closed, it will return None.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bytes</span></code> | <span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -388,15 +389,15 @@ SetCommState/SetCommTimeouts for every fragment of every packet.</p>
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.set_baudrate">
 <span class="sig-name descname"><span class="pre">set_baudrate</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">baudrate</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.set_baudrate" title="Link to this definition"></a></dt>
 <dd><p>Sets the baud rate of the serial port</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>baudrate (int): Baud rate, or signals per second.</p>
 </dd>
 <dt>Returns:</dt><dd><p>bool: True if the baudrate was set, False otherwise.</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-class docutils literal notranslate"><span class="pre">bool</span></code></span></p>
 </dd>
 </dl>
 </dd></dl>
@@ -405,15 +406,15 @@ SetCommState/SetCommTimeouts for every fragment of every packet.</p>
 <dt class="sig sig-object py" id="Morelia.Devices.SerialPorts.SerialComm.PortIO.write">
 <span class="sig-name descname"><span class="pre">write</span></span><span class="sig-paren">(</span><em class="sig-param"><span class="n"><span class="pre">message</span></span></em><span class="sig-paren">)</span><a class="headerlink" href="#Morelia.Devices.SerialPorts.SerialComm.PortIO.write" title="Link to this definition"></a></dt>
 <dd><p>Write a set message to the open serial port.</p>
-<dl class="field-list simple">
-<dt class="field-odd">Return type<span class="colon">:</span></dt>
-<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><code class="xref py py-obj docutils literal notranslate"><span class="pre">None</span></code></span></p>
-</dd>
-</dl>
 <dl class="simple">
 <dt>Args:</dt><dd><p>message (bytes): byte string containing the message to write.</p>
 </dd>
 <dt>Raises:</dt><dd><p>SerialTimeoutException: If write times out (propagated from pyserial).</p>
+</dd>
+</dl>
+<dl class="field-list simple">
+<dt class="field-odd">Return type<span class="colon">:</span></dt>
+<dd class="field-odd"><p><span class="sphinx_autodoc_typehints-type"><span class="highlight sphinx_autodoc_typehints-value"><code class="xref py py-obj docutils literal notranslate"><span class="kc"><span class="pre">None</span></span></code></span></span></p>
 </dd>
 </dl>
 </dd></dl>
