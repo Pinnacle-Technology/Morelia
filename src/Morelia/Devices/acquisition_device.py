@@ -78,6 +78,7 @@ class AcquisitionDevice(Pod):
         type_code = str(self.type)
         type_map = {
             "1": "Pod8206",
+            "35": "Pod8401HS",
             "48": "Pod8206HR",
             "52": "Pod8229",
             "46": "Pod8274D",
