@@ -14,6 +14,7 @@ from Morelia.Devices import (
     Pod8206,
     Pod8206HR,
     Pod8274D,
+    Pod8401HS,
     Pod8401HR,
 )
 from Morelia.packet.data import DataPacket
@@ -96,7 +97,7 @@ def _expand_8206hr_digital(timestamp_ns: int, packet: DataPacket) -> list[tuple[
     ]
 
 
-def _8401_analog_names(pod: Pod8401HR) -> tuple[str, ...]:
+def _8401_analog_names(pod: Pod8401HR | Pod8401HS) -> tuple[str, ...]:
     labels = getattr(pod, "channel_labels", None)
     if labels is not None:
         return tuple(labels)
@@ -203,7 +204,7 @@ def resolve_layout(pod: AcquisitionDevice, *, profile: LayoutProfile = "analog")
             analog_attrs=attrs,
         )
 
-    if isinstance(pod, Pod8401HR):
+    if isinstance(pod, (Pod8401HR, Pod8401HS)):
         analog = _specs(_8401_analog_names(pod))
         attrs = ("ch0", "ch1", "ch2", "ch3")
         if profile == "with_digital":
