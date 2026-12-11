@@ -174,7 +174,18 @@ class Pod8401HS(AcquisitionDevice) :
         # function used for constructing packets from stream data.
         self._stream_packet_factory = self._make_stream_packet
         
-        self._control_packet_factory = partial(ControlPacket, self._commands)
+        self._control_packet_factory = partial(
+            ControlPacket, self._decode_control_payload
+        )
+
+    def _decode_control_payload(self, cmd_number: int, payload: bytes) -> tuple:
+        # Get Offset disambiguatino
+        if cmd_number == 120 and len(payload) == 4:
+            return (conv.ascii_bytes_to_int(payload),)
+
+        return ControlPacket.decode_payload_from_cmd_set(
+            self._commands, cmd_number, payload
+    )
 
     def _make_stream_packet(self, raw_packet: bytes) -> DataPacket8401HS:
         filters = tuple(0 if v is None else v for v in self._high_pass.values())
