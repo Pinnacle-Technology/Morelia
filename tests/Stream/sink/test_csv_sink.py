@@ -37,7 +37,7 @@ def test_pod8274D_stream_csv(temp_dir):
 
     # Create mock pod 8274D obj
     pod = MockPod8274D(
-        device_serial_number='MOCK1',
+        transmitter_name='8274-MOCK1',
         sample_rate=SAMPLE_RATE,
     )
 
