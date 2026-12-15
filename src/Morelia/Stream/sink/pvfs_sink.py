@@ -10,8 +10,10 @@ __email__       = 'sales@pinnaclet.com'
 import logging
 import multiprocessing as mp
 import os
-import sys
+import signal
 import time
+from contextlib import contextmanager
+from queue import Empty, Full
 
 _log = logging.getLogger(__name__)
 
@@ -19,8 +21,12 @@ _log = logging.getLogger(__name__)
 def _pvfs_debug(msg: str, *args) -> None:
     """Debug logging for PVFS sink (visible without logging config)."""
     text = msg % args if args else msg
-    print(f"[PvfsSink] {text}", flush=True)
-    _log.info("[PvfsSink] %s", text)
+    if _log.isEnabledFor(logging.INFO):
+        _log.info("[PvfsSink] %s", text)
+    else:
+        print(f"[PvfsSink] {text}", flush=True)
+
+
 try:
     from typing import Self
 except ImportError:
@@ -43,111 +49,123 @@ except (ImportError, RuntimeError) as e:
     HighTime = None  # type: ignore
 
 
-def _pvfs_writer_target(
-    queue: mp.Queue,
-    stop_event: mp.Event,
-    file_path: str,
-    channels: tuple[str, ...],
-    units: tuple[str, ...],
-    sample_rate: float,
-    device_preferences: list[dict] | None = None,
-) -> None:
-    """Target for the dedicated PVFS writer process.
+# One message per ~13 ms at 20 kHz. The file still uses one-second blocks.
+_WRITER_BATCH_SIZE = 256
+_WRITER_QUEUE_BATCHES = 1024
 
-    Drains *queue* in batches, buffering channel values and writing to the
-    PVFS file once per second of data.  Exits when *stop_event* is set and the
-    queue is empty.
-    """
-    from pvfs_tools.Core.pvfs_data_file import PvfsDataFile
-    from pvfs_tools.Core.pvfs_binding import HighTime
 
-    pvfs_data = PvfsDataFile()
-    if not pvfs_data.create(file_path):
-        print(f"[PvfsWriter] ERROR: PvfsDataFile.create failed for {file_path}", file=sys.stderr, flush=True)
-        return
+def _high_time(timestamp_ns):
+    seconds, nanoseconds = divmod(int(timestamp_ns), 1_000_000_000)
+    return HighTime(seconds, nanoseconds / 1_000_000_000)
 
-    start_time = HighTime.from_seconds(time.time())
-    pvfs_data.set_experiment_info(
-        name="Morelia PVFS recording",
-        description="Streamed data from Morelia data collection",
-        start_time=start_time,
-    )
-    for ch_name, unit in zip(channels, units):
-        idf = pvfs_data.create_channel(ch_name, data_rate=sample_rate, unit=unit or "uV")
-        if idf is None:
-            print(f"[PvfsWriter] ERROR: Failed to create channel {ch_name}", file=sys.stderr, flush=True)
-            return
-        idf._delta_time = HighTime(0, 1.0 / sample_rate)
 
-    if device_preferences:
-        pvfs_data.set_device_preferences(device_preferences)
+@contextmanager
+def _recording(file_path, channels, units, sample_rate, device_preferences):
+    """Use identical channel handles, block boundaries and errors in both modes."""
+    recording = PvfsDataFile()
+    if not recording.create(file_path):
+        raise RuntimeError(f"Cannot create PVFS file {file_path}: {recording.last_error}")
+    try:
+        opened_ns = time.time_ns()
+        start_ns = None
 
-    n_channels = len(channels)
-    buf: list[list[float]] = [[] for _ in channels]
-    samples_written = 0
-    flush_threshold = int(sample_rate)
+        def set_start(timestamp_ns):
+            nonlocal start_ns
+            start_ns = int(timestamp_ns)
+            if not recording.set_experiment_info(
+                name="Morelia PVFS recording",
+                description="Streamed data from Morelia data collection",
+                start_time=_high_time(start_ns),
+            ):
+                raise RuntimeError(f"Cannot set PVFS recording start time for {file_path}")
 
-    def write_buf() -> None:
-        nonlocal samples_written
-        if not buf[0]:
-            return
-        n = len(buf[0])
-        block_start = HighTime.from_seconds(start_time.to_seconds() + samples_written / sample_rate)
-        for ch_name, ch_buf in zip(channels, buf):
-            idf = pvfs_data._indexed_data_files.get(ch_name)
-            if idf is not None:
-                idf.append_block(block_start, ch_buf)
-        samples_written += n
-        for b in buf:
-            b.clear()
+        handles = []
+        for name, unit in zip(channels, units):
+            channel = recording.create_channel(name, data_rate=sample_rate, unit=unit or "uV")
+            if channel is None:
+                raise RuntimeError(f"Cannot create PVFS channel {name}")
+            channel._delta_time = HighTime(0, 1.0 / sample_rate)
+            handles.append(channel)
+        if device_preferences:
+            recording.set_device_preferences(device_preferences)
 
-    def drain_queue() -> int:
-        """Get all available items without blocking. Returns count drained."""
-        count = 0
+        block_size = max(1, int(sample_rate))
+        buffers = [[] for _ in channels]
+        written = 0
+
+        def write_block():
+            nonlocal written, buffers
+            count = len(buffers[0])
+            if not count:
+                return
+            # If a later channel fails, __exit__ must not submit the same
+            # block again to channels that already accepted it.
+            block, buffers = buffers, [[] for _ in channels]
+            # PVFS uses a fixed sample grid. Anchor all blocks to the first
+            # emitted sample, independent of queue delays and writer startup.
+            stamp = _high_time(start_ns + round(written * 1_000_000_000 / sample_rate))
+            for name, handle, values in zip(channels, handles, block):
+                if handle.append_block(stamp, values) != 0:
+                    raise RuntimeError(f"PVFS append failed for {name} at sample {written}")
+            written += count
+
+        def append(row, timestamp_ns):
+            if start_ns is None:
+                set_start(timestamp_ns)
+            for values, value in zip(buffers, row, strict=True):
+                values.append(value)
+            if len(buffers[0]) >= block_size:
+                write_block()
+
+        yield append
+        if start_ns is None:
+            set_start(opened_ns)  # No samples arrived before shutdown.
+        write_block()
+        recording.flush(synchronous=True)
+    finally:
+        if not recording.close():
+            raise RuntimeError(f"Failed to close PVFS file {file_path}")
+
+
+def _pvfs_writer_target(queue, file_path, channels, units, sample_rate, device_preferences=None):
+    """Consume timestamped batches until the producer sends its final sample count."""
+    parent = mp.parent_process()
+    if parent is not None:
+        # Ctrl+C is handled by the acquisition supervisor. Finish queued data.
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+    received = 0
+    with _recording(file_path, channels, units, sample_rate, device_preferences) as append:
         while True:
             try:
-                item = queue.get_nowait()
-            except Exception:
+                batch = queue.get(timeout=1)
+            except Empty:
+                if parent is not None and not parent.is_alive():
+                    raise RuntimeError("PVFS producer exited without completing the recording")
+                continue
+            if isinstance(batch, int):
+                # The count travels in the same FIFO after the final partial batch.
+                if received != batch:
+                    raise RuntimeError(f"PVFS received {received} samples, expected {batch}")
                 break
-            for ch_idx in range(n_channels):
-                buf[ch_idx].append(item[ch_idx])
-            count += 1
-            if len(buf[0]) >= flush_threshold:
-                write_buf()
-        return count
-
-    while not stop_event.is_set():
-        try:
-            item = queue.get(timeout=0.1)
-        except Exception:
-            continue
-        for ch_idx in range(n_channels):
-            buf[ch_idx].append(item[ch_idx])
-        drain_queue()
-        if len(buf[0]) >= flush_threshold:
-            write_buf()
-
-    drain_queue()
-    write_buf()
-    for idf in pvfs_data._indexed_data_files.values():
-        if idf is not None:
-            idf.flush(synchronous=True)
-    pvfs_data.flush(synchronous=True)
-    pvfs_data.close()
-    _pvfs_debug("Writer process finished: %s (%d samples)", file_path, samples_written)
+            batch_start_ns, rows = batch
+            for row in rows:
+                append(row, batch_start_ns)
+            received += len(rows)
+    _pvfs_debug("Writer process finished: %s (%d samples)", file_path, received)
 
 
 class PvfsSink(SinkInterface):
     """Stream data to a PVFS file compatible with Sirenia data format.
 
     Creates a PVFS file with experiment.db3 and indexed channel files (.index / .idat).
-    Index timestamps are written in absolute time (seconds since epoch).
-    Supports Pod8206, Pod8206HR, Pod8401HR, and Pod8274D via the shared stream layout.
+    The first expanded sample's Unix timestamp in nanoseconds sets the
+    experiment and channel start times. Later samples use the configured rate.
+    Supports Pod8206, Pod8206HR, Pod8401HR, Pod8401HS and Pod8274D via the shared stream layout.
 
     :param file_path: Path to the .pvfs file to create.
     :param pod: POD device data is being streamed from.
     :param observe_on_scheduler: If set (e.g. "thread_pool"), run flush() on that scheduler so the stream is not blocked by PVFS I/O. Use with multi-sink flows to avoid slowing other sinks. Queue is unbounded; slow sinks can increase memory use.
-    :param use_writer_process: If True, all PVFS I/O runs in a dedicated child process, fully eliminating GIL contention with the emission thread. Recommended at sample rates >= 5000 sps when used alongside PlotSink.
+    :param use_writer_process: If True, all PVFS I/O runs in a dedicated child process, receiving batches of up to 256 samples. Recommended at sample rates >= 5000 sps when used alongside PlotSink.
     """
 
     def __init__(
@@ -172,19 +190,16 @@ class PvfsSink(SinkInterface):
         self._channels = self._layout.channel_names
         self._units = self._layout.units
 
-        self._buffer = [ [] for _ in self._channels ]
-        self._pvfs_data: PvfsDataFile | None = None
-        self._start_time: HighTime | None = None
-        self._samples_written = 0
         self._use_writer_process = use_writer_process
-        if use_writer_process:
-            self.observe_on_scheduler = None
-        else:
-            self.observe_on_scheduler = observe_on_scheduler
+        self.observe_on_scheduler = None if use_writer_process else observe_on_scheduler
         self._device_preferences = device_preferences
-        self._writer_queue: mp.Queue | None = None
-        self._writer_proc: mp.Process | None = None
-        self._writer_stop: mp.Event | None = None
+        self._writer_queue = None
+        self._writer_proc = None
+        self._batch_size = _WRITER_BATCH_SIZE
+        self._pending = []
+        self._batch_start_ns = None
+        self._samples_sent = 0
+        self._append = None
 
     @property
     def pod(self) -> AcquisitionDevice:
@@ -199,154 +214,95 @@ class PvfsSink(SinkInterface):
         return self._file_path
 
     def __enter__(self) -> Self:
-        path_abs = os.path.abspath(self._file_path) if self._file_path else self._file_path
-        sample_rate = float(self._pod.sample_rate) if self._pod.sample_rate else 400.0
-
+        sample_rate = float(self._pod.sample_rate or 400.0)
+        args = (self._file_path, self._channels, self._units, sample_rate, self._device_preferences)
         if self._use_writer_process:
-            _pvfs_debug(
-                "__enter__ (writer process mode) pid=%s file_path=%s",
-                os.getpid(), path_abs,
-            )
-            self._writer_queue = mp.Queue(maxsize=0)
-            self._writer_stop = mp.Event()
-            self._writer_proc = mp.Process(
-                target=_pvfs_writer_target,
-                args=(self._writer_queue, self._writer_stop, self._file_path,
-                      self._channels, self._units, sample_rate,
-                      self._device_preferences),
-            )
+            self._samples_sent = 0
+            self._pending = []
+            self._batch_size = min(self._batch_size, max(1, int(sample_rate)))
+            self._debug = _log.isEnabledFor(logging.DEBUG)
+            self._next_report = time.perf_counter() + 5
+            self._peak_batches = 0
+            self._writer_queue = mp.Queue(maxsize=_WRITER_QUEUE_BATCHES)
+            self._writer_proc = mp.Process(target=_pvfs_writer_target, args=(self._writer_queue, *args))
             self._writer_proc.start()
-            return self
-
-        _pvfs_debug(
-            "__enter__ pid=%s cwd=%s file_path=%s -> absolute=%s",
-            os.getpid(), os.getcwd(), self._file_path, path_abs,
-        )
-        self._pvfs_data = PvfsDataFile()
-        ok = self._pvfs_data.create(self._file_path)
-        if not ok:
-            raise RuntimeError(f"PvfsDataFile.create failed for {self._file_path}")
-        _pvfs_debug("PVFS created successfully: %s", path_abs)
-
-        self._start_time = HighTime.from_seconds(time.time())
-        self._pvfs_data.set_experiment_info(
-            name="Morelia PVFS recording",
-            description="Streamed data from Morelia data collection",
-            start_time=self._start_time,
-        )
-
-        for ch_name, unit in zip(self._channels, self._units):
-            idf = self._pvfs_data.create_channel(
-                ch_name, data_rate=sample_rate, unit=unit or "uV"
-            )
-            if idf is None:
-                raise RuntimeError(f"Failed to create PVFS channel {ch_name}")
-            idf._delta_time = HighTime(0, 1.0 / sample_rate)
-
-        if self._device_preferences:
-            self._pvfs_data.set_device_preferences(self._device_preferences)
-
-        self._samples_written = 0
+        else:
+            self._recording = _recording(*args)
+            self._append = self._recording.__enter__()
         return self
 
-    def __exit__(self, *args, **kwargs) -> bool:
-        print(f"[PvfsSink] __exit__ entered pid={os.getpid()}", file=sys.stderr, flush=True)
-        path_abs = os.path.abspath(self._file_path) if self._file_path else self._file_path
+    def _send_batch(self):
+        # Queue serialization runs on a feeder thread. Never mutate a submitted list.
+        if self._writer_proc.exitcode is not None:
+            raise RuntimeError(f"PVFS writer exited early (code {self._writer_proc.exitcode})")
+        try:
+            self._writer_queue.put_nowait((self._batch_start_ns, self._pending))
+        except Full as exc:
+            raise RuntimeError("PVFS writer queue full, recording cannot keep up") from exc
+        self._samples_sent += len(self._pending)
+        self._pending = []
+        if self._debug:
+            try:
+                depth = self._writer_queue.qsize()
+            except NotImplementedError:  # macOS
+                depth = None
+            self._peak_batches = max(self._peak_batches, depth or 0)
+            now = time.perf_counter()
+            if now >= self._next_report:
+                _log.debug("PVFS sent=%d samples/channel, queue=%s batches, peak=%d, batch_size=%d",
+                           self._samples_sent, depth, self._peak_batches, self._batch_size)
+                self._next_report = now + 5
 
-        if self._use_writer_process:
-            if self._writer_stop is not None:
-                self._writer_stop.set()
-            if self._writer_proc is not None:
-                self._writer_proc.join(timeout=15.0)
-                if self._writer_proc.is_alive():
-                    _pvfs_debug("Writer process did not exit in time, terminating: %s", path_abs)
-                    self._writer_proc.terminate()
-                    self._writer_proc.join(timeout=2.0)
-            self._writer_queue = None
-            self._writer_proc = None
-            self._writer_stop = None
-            _pvfs_debug("Writer process exited cleanly: %s", path_abs)
+    def __exit__(self, *args) -> bool:
+        if not self._use_writer_process:
+            try:
+                # Flush already acquired samples even if the device failed.
+                self._recording.__exit__(None, None, None)
+            finally:
+                self._append = None
             return False
 
-        _pvfs_debug(
-            "__exit__ pid=%s saving and closing path=%s samples_written=%s",
-            os.getpid(), path_abs, self._samples_written,
-        )
-        self._write_buffer_to_pvfs()
-
-        if self._pvfs_data is not None:
+        queue, writer = self._writer_queue, self._writer_proc
+        started = time.perf_counter()
+        complete = False
+        try:
+            if self._pending:
+                self._send_batch()
             try:
-                for idf in self._pvfs_data._indexed_data_files.values():
-                    if idf is not None:
-                        idf.flush(synchronous=True)
-                self._pvfs_data.flush(synchronous=True)
-                self._pvfs_data.close()
-                _pvfs_debug("PVFS closed successfully: %s", path_abs)
-            except Exception as e:
-                _log.warning("Error closing PVFS file: %s: %s", path_abs, e, exc_info=True)
-                print(f"Warning: Error closing PVFS file: {type(e).__name__}: {e}", file=sys.stderr)
-            finally:
-                self._pvfs_data = None
+                queue.put(self._samples_sent, timeout=2)
+            except Full as exc:
+                raise RuntimeError("PVFS writer stalled before completion") from exc
+            writer.join(timeout=15)
+            if writer.is_alive():
+                raise RuntimeError("PVFS writer timed out before confirming file close")
+            if writer.exitcode != 0:
+                raise RuntimeError(f"PVFS writer failed (exit code {writer.exitcode})")
+            complete = True
+        finally:
+            if not complete:
+                # A failed reader can leave the feeder blocked on a full pipe.
+                queue.cancel_join_thread()
+                if writer.is_alive():
+                    writer.terminate()
+                    writer.join(timeout=2)
+            queue.close()
+            if complete:
+                queue.join_thread()
+            self._writer_queue = self._writer_proc = None
+        _pvfs_debug("Writer confirmed %d samples per channel, shutdown %.3f s: %s",
+                    self._samples_sent, time.perf_counter() - started, self._file_path)
         return False
 
     def flush(self, timestamp: int, packet: DataPacket) -> None:
-        """Append one sample per channel to the buffer; write blocks when buffer reaches 1 second."""
-        if self._use_writer_process:
-            if self._writer_queue is None:
-                return
-            try:
-                for _ts, values in self._layout.expand(timestamp, packet):
-                    self._writer_queue.put_nowait(values)
-            except Exception:
-                pass
-            return
-
-        if self._pvfs_data is None:
-            return
-
-        sample_rate = float(self._pod.sample_rate) if self._pod.sample_rate else 400.0
-
-        for _ts, values in self._layout.expand(timestamp, packet):
-            for i, value in enumerate(values):
-                self._buffer[i].append(value)
-
-        if len(self._buffer[0]) >= int(sample_rate):
-            self._write_buffer_to_pvfs()
-
-    def _write_buffer_to_pvfs(self) -> None:
-        if self._pvfs_data is None or self._start_time is None:
-            return
-        if not self._buffer or not self._buffer[0]:
-            return
-
-        lengths = [len(b) for b in self._buffer]
-        if len(set(lengths)) != 1:
-            print(
-                f"Warning: PvfsSink skipping write due to mismatched buffer lengths: {lengths}",
-                file=sys.stderr,
-            )
-            self._buffer = [ [] for _ in self._channels ]
-            return
-
-        sample_rate = float(self._pod.sample_rate) if self._pod.sample_rate else 400.0
-        n = lengths[0]
-        block_start = HighTime.from_seconds(
-            self._start_time.to_seconds() + self._samples_written / sample_rate
-        )
-
-        for ch_name, buf in zip(self._channels, self._buffer):
-            idf = self._pvfs_data._indexed_data_files.get(ch_name)
-            if idf is None:
-                continue
-            result = idf.append_block(block_start, buf)
-            if result != 0:
-                print(
-                    f"Warning: PvfsSink append_block({ch_name}) returned {result}",
-                    file=sys.stderr,
-                )
-
-        self._samples_written += n
-        self._buffer = [ [] for _ in self._channels ]
+        for sample_ns, values in self._layout.expand(timestamp, packet):
+            if self._use_writer_process:
+                if not self._pending:
+                    self._batch_start_ns = sample_ns
+                self._pending.append(values)
+                if len(self._pending) >= self._batch_size:
+                    self._send_batch()
+            elif self._append is not None:
+                self._append(values, sample_ns)
 
     def get_dict(self) -> dict:
         # Use absolute path so the worker process (DataFlow runs sinks in a subprocess)

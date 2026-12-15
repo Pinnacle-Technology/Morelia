@@ -116,25 +116,28 @@ for dev in devices:
 
 ## Usage Example
 
+An 8206HR created with `use_d2xx=True` defers opening the port. A sink may
+need the rate as soon as it is constructed, before the acquisition worker
+can answer queued commands. Call `prepare_sample_rate()` first. It temporarily
+opens the deferred port, reads and caches the device rate for the worker,
+then releases the port. To request a different rate and verify it, pass
+the rate in samples per second, for example `prepare_sample_rate(1000)`.
+
 ```python
 from Morelia.Devices import Pod8206HR
 from Morelia.Stream.sink import EDFSink
 from Morelia.Stream.data_flow import DataFlow
 
-# Option 1: Use device serial number (recommended)
-pod = Pod8206HR('FT123456', 100, use_d2xx=True)
-
-# Option 2: Use device index
-pod = Pod8206HR(0, 100, use_d2xx=True)  # First device
-
-# Option 3: Use COM port name (less reliable - tries to match by index)
-pod = Pod8206HR('COM9', 100, use_d2xx=True)
-
-# Rest of your code...
-edf_sink = EDFSink('output.edf', pod)
-mapping = [(pod, [edf_sink])]
-flowgraph = DataFlow(mapping)
-flowgraph.collect_for_seconds(60)
+if __name__ == "__main__":
+    # Replace the serial number with your device's serial or use index 0.
+    pod = Pod8206HR('FT123456', 100, use_d2xx=True, baudrate=115200)
+    try:
+        rate = pod.prepare_sample_rate()
+        print(f"Recording at {rate} sps per channel")
+        edf_sink = EDFSink('output.edf', pod)
+        DataFlow([(pod, [edf_sink])]).collect_for_seconds(60)
+    finally:
+        pod.cleanup()
 ```
 
 ## Troubleshooting

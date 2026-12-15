@@ -1,6 +1,6 @@
 [project]
 name = "ptech-morelia"
-version = "v1.8.1"
+version = "v1.8.2"
 readme = "README.md"
 requires-python = ">=3.10"
 license = {file = "LICENSE.md"}
@@ -20,7 +20,7 @@ dependencies = [
   "Pillow>=10.0.0",
   "psutil",
   "toml",
-  "pypvfs>=0.1.0,<2",
+  "pypvfs>=1.1.0,<2",
   "typing_extensions>=4.0; python_version < '3.11'",
 ]
 

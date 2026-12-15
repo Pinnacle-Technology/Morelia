@@ -1,4 +1,5 @@
 # local imports
+import logging
 import time
 from Morelia.Devices import AcquisitionDevice, Pod
 from Morelia.packet import ControlPacket, PodPacket
@@ -89,6 +90,45 @@ class Pod8206HR(AcquisitionDevice) :
     @property
     def preamp_gain(self):
         return self._preamp_gain
+
+    def prepare_sample_rate(self, requested: int | None = None) -> int:
+        """Verify the hardware rate before building sinks or starting DataFlow.
+
+        With no request, leave the device setting alone. A deferred D2XX
+        connection must be opened here because the worker cannot answer
+        queued commands yet. Only release a port opened by this method.
+        """
+        if requested is not None and (
+            type(requested) is not int or not 100 <= requested <= self.max_sample_rate
+        ):
+            raise ValueError(f"Invalid 8206HR sample rate request: {requested!r}")
+
+        opened_here = self.port_inst is None
+        self._sample_rate = None
+        try:
+            if opened_here:
+                self.open_port()
+            if requested is not None:
+                # Allow any previous stream to stop. write_read flushes the
+                # receive buffer before sending the next command.
+                self.write_packet("STREAM", 0)
+                time.sleep(0.1)
+                self.write_read("SET SAMPLE RATE", (requested,))
+
+            payload = self.write_read("GET SAMPLE RATE").payload
+            rate = payload[0] if isinstance(payload, tuple) and len(payload) == 1 else None
+            if type(rate) is not int or not 100 <= rate <= self.max_sample_rate:
+                raise ValueError(f"Invalid 8206HR sample rate response: {payload!r}")
+            if requested is not None and rate != requested:
+                logging.getLogger(__name__).warning(
+                    "Requested %d sps but the 8206HR reports %d sps. Using %d sps.",
+                    requested, rate, rate,
+                )
+            self._sample_rate = (rate,)
+            return rate
+        finally:
+            if opened_here and self.port_inst is not None:
+                self.close_port()
 
     # ------------ DEVICE PROPERTIES (config-capable) ------------ 
 

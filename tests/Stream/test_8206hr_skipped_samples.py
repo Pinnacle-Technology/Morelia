@@ -79,26 +79,24 @@ def replay_to_pvfs(path, results):
                  patch.object(Pod8206HR, "__exit__", return_value=False), \
                  patch.object(Pod8206HR, "close_port"), \
                  patch("Morelia.Stream.source.time.perf_counter", side_effect=lambda: clock.now), \
-                 patch("Morelia.Stream.timing.time.monotonic_ns", side_effect=lambda: round(clock.now * 1e9)), \
+                 patch("Morelia.Stream.timing.time.perf_counter_ns", side_effect=lambda: round(clock.now * 1e9)), \
                  redirect_stdout(output):
                 rx.create(_stream_from_pod_device(pod, events[-1][0] + 0.001, mp.Event())).pipe(
                     timestamp_with_counters(pod)).subscribe(accept, errors.append)
         if errors:
             raise errors[0]
-        saved = PvfsDataFile()
-        if not saved.open(str(path)):
-            raise RuntimeError("Cannot reopen PVFS")
         channels = []
         reference = DataPacket8206HR(events[0][1], 10)
-        expected_values = (reference.ch0, reference.ch1, reference.ch2)
-        try:
-            for channel, expected in zip(saved._indexed_data_files.values(), expected_values):
+        expected_values = {"EEG1": reference.ch0, "EEG2": reference.ch1, "EEG3/EMG": reference.ch2}
+        with PvfsDataFile(read_only=True) as saved:
+            if not saved.open(str(path)):
+                raise RuntimeError(f"Cannot reopen PVFS: {saved.last_error}")
+            for name, expected in expected_values.items():
+                channel = saved.open_channel(name)
                 _, samples = channel.get_data(channel.get_start_time(), channel.get_end_time())
                 channels.append((len(samples), [i for i, value in enumerate(samples) if math.isnan(value)],
                                  all(math.isclose(value, expected, rel_tol=1e-6, abs_tol=1e-6)
                                      for value in samples if not math.isnan(value))))
-        finally:
-            saved.close()
         results.put((len(received), [i for i, value in enumerate(received) if math.isnan(value)], channels, output.getvalue()))
     except Exception:
         import traceback

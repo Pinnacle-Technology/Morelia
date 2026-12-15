@@ -8,6 +8,7 @@ __copyright__   = 'Copyright (c) 2023, Thresa Kelly'
 __email__       = 'sales@pinnaclet.com'
 
 #environment imports
+import logging
 import signal
 import sys
 import traceback
@@ -18,14 +19,16 @@ from functools import partial
 from contextlib import ExitStack
 
 #local imports
-from Morelia.Devices import Pod8206, Pod8206HR, Pod8401HR, Pod8274D, AcquisitionDevice
+from Morelia.Devices import Pod8206, Pod8206HR, AcquisitionDevice
 
 from Morelia.packet import ControlPacket
-from Morelia.Stream.timing import timestamp_with_counters
+from Morelia.Stream.timing import COUNTER_DEVICES, timestamp_with_counters
 
 import reactivex as rx
 from reactivex import operators as ops
 from reactivex.operators import do_action
+
+_log = logging.getLogger(__name__)
 
 # Optional: schedulers for observe_on (decouple slow sinks from emission thread)
 def _scheduler_for(spec):  # noqa: C901
@@ -160,9 +163,24 @@ def _stream_from_pod_device(pod: AcquisitionDevice, duration: float, manual_stop
         timeout_message_shown = False  # only print first timeout so we don't forget it's there
         received_data = False
         startup_grace_sec = 2.0 if isinstance(pod, Pod8206HR) else 0.0
+        _log.debug("Starting stream, waiting for first data packet")
         with pod:
             stream_start_time : float = time.perf_counter()
             last_data_time = stream_start_time
+            debug = _log.isEnabledFor(logging.DEBUG)
+            packets = read_errors = timeouts = 0
+            next_report = stream_start_time + 5
+
+            def report(now):
+                elapsed = now - stream_start_time
+                _log.debug("Acquisition %.2f s: %d data packets (%.1f packets/s), "
+                           "timeouts=%d read_errors=%d reads=%s bytes=%s "
+                           "discarded_bytes=%s last_rx_queue_bytes=%s",
+                           elapsed, packets, packets / elapsed if elapsed else 0,
+                           timeouts, read_errors, getattr(pod, "stream_reads", "-"),
+                           getattr(pod, "stream_bytes", "-"), getattr(pod, "stream_discarded_bytes", "-"),
+                           getattr(pod._port, "rx_queue_bytes", "-"))
+
             while time.perf_counter()-stream_start_time < duration and not manual_stop_event.is_set():
 
                 try:
@@ -172,11 +190,17 @@ def _stream_from_pod_device(pod: AcquisitionDevice, duration: float, manual_stop
                     else:
                         packet = pod.read_pod_packet()
                     if not isinstance(packet, ControlPacket):
-                        received_data = True
                         last_data_time = time.perf_counter()
+                        packets += 1
+                        if debug and last_data_time >= next_report:
+                            report(last_data_time)
+                            next_report = last_data_time + 5
+                        if not received_data:
+                            _log.debug("First data packet after %.3f s", last_data_time - stream_start_time)
+                            received_data = True
                         timeout_message_shown = False
-                    observer.on_next(packet)
                 except TimeoutError as e:
+                    timeouts += 1
                     # Waiting for a complete frame does not establish packet loss.
                     # Keep short reads for responsiveness while hardware starts.
                     if manual_stop_event.is_set():
@@ -192,10 +216,16 @@ def _stream_from_pod_device(pod: AcquisitionDevice, duration: float, manual_stop
                         state = "Waiting for first data packet" if not received_data else "Waiting for streaming data"
                         print(f"{state}: {e}")
                         timeout_message_shown = True
-                except Exception as e:
-                    print(f"Dropped packet due to {type(e).__name__}: {e}")
-                    #traceback.print_exc()
                     continue
+                except Exception as e:
+                    read_errors += 1
+                    print(f"Dropped packet due to {type(e).__name__}: {e}")
+                    continue
+                # Sink failures must fail the acquisition, not be treated as
+                # recoverable packet decoding errors.
+                observer.on_next(packet)
+            if debug:
+                report(time.perf_counter())
         # After exiting "with pod": __exit__ has run (STREAM 0 sent, read buffer drained).
         # Now close the port so the USB/D2XX handle is released cleanly.
         pod.close_port()
@@ -259,19 +289,18 @@ def get_data(duration: float, manual_stop_event: Event, pod: AcquisitionDevice, 
            do_action(lambda item: put_read_packet(item) if isinstance(item, ControlPacket) else None),
            ops.filter(lambda i: not isinstance(i, ControlPacket)), #todo: more strict filtering
            (_timestamp_8206_batches(pod.sample_rate) if isinstance(pod, Pod8206)
-            else timestamp_with_counters(pod) if isinstance(pod, (Pod8206HR, Pod8401HR, Pod8274D))
+            else timestamp_with_counters(pod) if isinstance(pod, COUNTER_DEVICES)
             else _timestamp_via_adjusted_sample_rate(pod.sample_rate))
        )
      
-    # create a function that outputs a connectable observable.
-    streamer = ops.publish()
-    
-    # create a connectable observable from the pipeline we constructed earlier.
-    stream = streamer(data)
+    # Rx converts device startup failures (including HS calibration timeouts)
+    # into on_error notifications. Keep the error before fan-out so a failed
+    # acquisition cannot look like normal completion to the parent process.
+    errors = []
+    stream = data.pipe(ops.do_action(on_error=errors.append), ops.publish())
    
     # now, subscribe each sink to the connectable observable. Since sinks implment the context manager protocol, we can use an ExitStack.
     # Sinks that set observe_on_scheduler (e.g. "thread_pool") run their flush() on that scheduler, so the emission thread is not blocked by slow sinks.
-    #TODO: handle errors (via on_error, right now we just print them).
     _OBSERVE_ON_BATCH_SIZE = 100
 
     with ExitStack() as context_manager_stack:
@@ -292,10 +321,13 @@ def get_data(duration: float, manual_stop_event: Event, pod: AcquisitionDevice, 
                     )
                     s.subscribe(on_next=partial(send_batch_to_sink, sink), on_error=lambda e: print(e))
                     continue
-            s.subscribe(on_next=partial(send_to_sink, sink), on_error=lambda e: print(e))
+            s.subscribe(on_next=partial(send_to_sink, sink), on_error=lambda _: None)
         
         # start streaming data from the observable!
         stream.connect()
+        if errors:
+            pod.close_port()
+            raise errors[0]
         print("[DataFlow worker] stream.connect() returned, exiting sinks...", flush=True)
 
 # wrapper function for get_data which reconstructs pod devices and sources after the process is created
@@ -307,11 +339,26 @@ def get_data_wrapper(duration_sec, manual_stop_event, source_class, source_dict,
     except (AttributeError, ValueError):
         pass  # Windows or unsupported
 
-    # obtain the source class
+    _log.debug("Reconstructing %s port=%s baudrate=%s D2XX=%s",
+               source_class.__name__, source_dict.get("port"), source_dict.get("baudrate"),
+               source_dict.get("use_d2xx"))
     source = source_class(**source_dict)
 
-    # create list of sinks to use based on sink class/sink dictionary pair in the list
-    sinks = [sink_class(**{**sink_dict, "pod": source}) for sink_class, sink_dict in sinks_list]
+    # D2XX defers opening. Sink constructors may query the sample rate before
+    # get_data starts the thread that handles queued control commands.
+    try:
+        if source._port is None:
+            _log.debug("Opening deferred device port")
+            source.open_port()
+        _log.debug("Worker port ready (%s)", type(source._port).__name__)
+        sinks = []
+        for sink_class, sink_dict in sinks_list:
+            _log.debug("Initializing %s", sink_class.__name__)
+            sinks.append(sink_class(**{**sink_dict, "pod": source}))
+        _log.debug("Sinks ready, cached sample rate=%s", getattr(source, "_sample_rate", None))
+    except Exception:
+        source.close_port()
+        raise
 
     # run get_data with the pod device and list of sinks
     # on Ctrl+C or shutdown (e.g. stop_collection), worker may get KeyboardInterrupt or I/O errors;
@@ -319,10 +366,6 @@ def get_data_wrapper(duration_sec, manual_stop_event, source_class, source_dict,
     try:
         get_data(duration_sec, manual_stop_event, source, sinks)
     except (KeyboardInterrupt, OSError, BrokenPipeError):
-        if manual_stop_event.is_set():
-            sys.exit(0)
-        raise
-    except BaseException:
         if manual_stop_event.is_set():
             sys.exit(0)
         raise

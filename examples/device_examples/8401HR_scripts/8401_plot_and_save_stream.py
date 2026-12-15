@@ -7,6 +7,7 @@ plot) and a PvfsSink (file). The DataFlow + RxPy publish() pattern allows any
 number of sinks to be added without extra bottlenecks beyond each sink's own cost.
 
 Usage:
+  python 8401_plot_and_save_stream.py --debug --duration 60 --output debug.pvfs
   python 8401_plot_and_save_stream.py [--output OUTPUT.pvfs] [--span SECONDS] [--sample-rate RATE] [--com-port [PORT]] [--device INDEX] [--duration SECONDS]
   python 8401_plot_and_save_stream.py --preamp 8406-SE3   # configure device for a specific preamp model
   python 8401_plot_and_save_stream.py --save-config [FILE]  # save current device config to TOML, then stream and save
@@ -14,7 +15,8 @@ Usage:
 
   (default: D2XX first device, --span 60, --sample-rate 1000, --output 8401_output.pvfs; use --com-port for serial)
   When multiple D2XX devices are present and --device is omitted, you will be prompted to choose.
-  Allowed sample rates: 1000, 2000, 5000, 10000, 20000
+  Below 2000 samples/s per channel, the 8401HR acquires at 2000 sps and Morelia
+  averages consecutive samples to the requested plot and PVFS rate.
   --preamp applies a known preamp configuration (dc_mode, highpass, lowpass, bias, ss_config, inversion).
   Config file defaults to config.toml when --save-config or --load-config is used without a filename.
   CLI qualifiers (e.g. --sample-rate, --preamp) override values from the config file.
@@ -25,10 +27,10 @@ Requires optional dependencies: `pip install ptech-morelia[plot]` (for plot). PV
 """
 
 from pathlib import Path
+import logging
 import os
 import sys
 import multiprocessing as mp
-import threading
 import time
 import toml
 
@@ -37,14 +39,20 @@ _device_examples = _examples_dir.parent
 _examples_root = _device_examples.parent
 _project_root = _examples_root.parent
 _src = _project_root / "src"
-if str(_src) not in sys.path:
-    sys.path.insert(0, str(_src))
+for _path in (_project_root, _src):
+    if str(_path) not in sys.path:
+        sys.path.insert(0, str(_path))
 
 from Morelia.Devices import Pod8401HR, Preamp
 from Morelia.Devices.preamp_config import lookup_preamp_config
 from Morelia.packet import PrimaryChannelMode, SecondaryChannelMode
-from Morelia.Stream.sink import PlotSink, PlotDisplay, PvfsSink
 from Morelia.Stream.data_flow import DataFlow
+from examples.device_examples.stream_8401 import (
+    OUTPUT_RATES, SampleRates, configure_sample_rate, device_identity,
+    enable_debug, output_sinks, run_collection,
+)
+
+_log = logging.getLogger("Morelia.8401HR")
 
 
 def list_d2xx_devices():
@@ -97,54 +105,6 @@ def _build_default_8401_pod(port: str | int, use_d2xx: bool, baudrate: int) -> P
         baudrate=baudrate,
         use_d2xx=use_d2xx,
     )
-
-
-def _set_sample_rate(pod: Pod8401HR, sample_rate: int, use_d2xx: bool) -> None:
-    """Set and verify the 8401HR sample rate, following the high-throughput test pattern."""
-    port_was_open = pod._port is not None
-    try:
-        if not port_was_open:
-            pod.open_port()
-
-        # Ensure streaming is stopped before changing sample rate
-        try:
-            pod.write_packet("STREAM", 0)
-            time.sleep(0.1)
-            # Flush any pending packets
-            while True:
-                try:
-                    pod.read_pod_packet(timeout_sec=0.1)
-                except TimeoutError:
-                    break
-        except Exception as e:
-            print(f"Warning: Could not ensure streaming is stopped before setting sample rate: {e}")
-
-        # Set sample rate (write_read allows rates above default max_sample_rate if firmware supports them)
-        pod.write_read("SET SAMPLE RATE", sample_rate, timeout_sec=5)
-
-        # Verify sample rate
-        try:
-            rate_response = pod.write_read("GET SAMPLE RATE", timeout_sec=5)
-            actual_rate = rate_response.payload[0] if rate_response.payload else None
-            if actual_rate != sample_rate:
-                print(
-                    f"Warning: Requested sample rate {sample_rate} Hz but device reports {actual_rate}. "
-                    "Continuing anyway."
-                )
-        except Exception as e:
-            print(f"Warning: Could not verify sample rate after setting to {sample_rate} Hz: {e}")
-
-        # Cache the sample rate for downstream components (e.g., timestamping)
-        pod._sample_rate = (sample_rate,)
-    except Exception as e:
-        print(f"Warning: Could not set sample rate to {sample_rate} Hz: {e}")
-    finally:
-        # Mirror the behavior used elsewhere: close D2XX ports we opened, leave others alone
-        if not port_was_open and use_d2xx and getattr(pod, "_port", None) is not None:
-            try:
-                pod.close_port()
-            except Exception:
-                pass
 
 
 def _save_device_config(pod: Pod8401HR, filepath: str, use_d2xx: bool) -> None:
@@ -218,7 +178,7 @@ def _load_and_apply_config(
         sys.exit(1)
 
     # Extract sample_rate from config before applying (handled separately
-    # by _set_sample_rate which also stops streaming and verifies).
+    # by configure_sample_rate which also stops streaming and verifies).
     config_sample_rate = None
     sr_section = config.get("sample_rate")
     if isinstance(sr_section, dict):
@@ -310,8 +270,7 @@ def _resolve_override(config: dict, section: str, key: str, default):
 
 def _collect_device_preferences(
     pod: Pod8401HR,
-    sample_rate: int,
-    use_d2xx: bool,
+    rates: SampleRates,
     config_overrides: dict | None = None,
 ) -> list[dict]:
     """Build ``device_preferences_table`` rows from the effective config.
@@ -326,41 +285,8 @@ def _collect_device_preferences(
     HP_MAP = {0: "0.5", 1: "1.0", 2: "10.0", 3: "none"}
     DC_MAP = {0: "BIAS", 1: "AGND"}
 
-    product_number = 49  # Pod8401HR type code
-    serial_number = 0
-
-    port_was_open = pod._port is not None
-    try:
-        if not port_was_open:
-            pod.open_port()
-
-        try:
-            pod.write_packet("STREAM", 0)
-            time.sleep(0.1)
-            while True:
-                try:
-                    pod.read_pod_packet(timeout_sec=0.1)
-                except TimeoutError:
-                    break
-        except Exception:
-            pass
-
-        try:
-            product_number = pod.type
-        except Exception:
-            pass
-        try:
-            serial_number = pod.id
-        except Exception:
-            pass
-    finally:
-        if not port_was_open and use_d2xx and getattr(pod, "_port", None) is not None:
-            try:
-                pod.close_port()
-            except Exception:
-                pass
-
-    prefs: list[dict] = []
+    product_number, serial_number = device_identity(pod)
+    prefs = rates.preferences(product_number, serial_number)
     ovr = config_overrides or {}
 
     def _add(name: str, type_str: str, value) -> None:
@@ -381,7 +307,6 @@ def _collect_device_preferences(
 
     config_name = preamp_cfg.name if preamp_cfg else ""
     _add("ConfigName", "string", config_name)
-    _add("SampleRate", "uint16", sample_rate)
     _add("Notch Filter", "bool", 0)
     _add("Notch Frequency", "double", 60)
 
@@ -415,11 +340,6 @@ def _collect_device_preferences(
         _add(f"Channel_{i}_LowPass", "double", lp_val)
         _add(f"Channel_{i}_PreampGain", "double", preamp_gain)
 
-        if sample_rate >= 1000:
-            rate_str = f"{sample_rate // 1000} kHz"
-        else:
-            rate_str = f"{sample_rate} Hz"
-        _add(f"Channel_{i}_DesiredSampleRate", "string", rate_str)
         _add(f"Channel_{i}_Bias", "double", bias_val)
 
     # NameChange entries: default channel map -> hardware letters -> config labels
@@ -454,6 +374,8 @@ def main():
     parser = argparse.ArgumentParser(
         description="Stream 8401HR to live EEG-style plot and PVFS file"
     )
+    parser.add_argument("--debug", action="store_true",
+                        help="Trace device setup, control replies and worker startup to stderr.")
     parser.add_argument(
         "--com-port",
         "-c",
@@ -473,7 +395,7 @@ def main():
         "--baudrate",
         type=int,
         default=115200,
-        help="Baud rate (default: 115200)",
+        help="Communication speed in baud (default 115200). Use --sample-rate for acquisition.",
     )
     parser.add_argument(
         "--span",
@@ -486,9 +408,10 @@ def main():
         "--sample-rate",
         type=int,
         default=None,
-        choices=[1000, 2000, 5000, 10000, 20000],
-        metavar="RATE",
-        help="Sample rate in Hz (allowed: 1000, 2000, 5000, 10000, 20000; default: 1000). Overrides config file value.",
+        choices=OUTPUT_RATES,
+        help="Desired plot and PVFS rate in samples/s per channel. Overrides config "
+             "and preamp defaults (fallback 1000). Below 2000 sps, Morelia averages groups of "
+             "samples acquired at 2000 sps.",
     )
     parser.add_argument(
         "--preamp",
@@ -527,6 +450,8 @@ def main():
         help="Record and plot for SECONDS then stop. If omitted, stream until plot window is closed.",
     )
     args = parser.parse_args()
+    if args.debug:
+        enable_debug()
 
     # Determine connection type and port
     use_d2xx = False
@@ -564,6 +489,7 @@ def main():
             sys.exit(1)
 
     # Initialize 8401HR device
+    _log.debug("Initializing port=%s D2XX=%s baudrate=%s", port, use_d2xx, args.baudrate)
     try:
         pod = _build_default_8401_pod(port=port, use_d2xx=use_d2xx, baudrate=args.baudrate)
     except Exception as e:
@@ -608,7 +534,12 @@ def main():
     sample_rate = args.sample_rate or config_sample_rate or preamp_sample_rate or 1000
 
     # Configure sample rate on the device for the streaming worker and timestamping
-    _set_sample_rate(pod, sample_rate, use_d2xx=use_d2xx)
+    try:
+        rates = configure_sample_rate(pod, sample_rate, use_d2xx=use_d2xx)
+    except Exception as exc:
+        _log.debug("Sample rate setup failed", exc_info=True)
+        pod.cleanup()
+        sys.exit(f"Cannot verify the 8401HR sample rate: {exc}")
 
     # Collect device configuration for the PVFS device_preferences_table.
     # Load config_overrides from whichever TOML file was involved so the
@@ -625,66 +556,32 @@ def main():
                 config_overrides = toml.load(os.path.abspath(config_path))
             except Exception:
                 pass
+    _log.debug("Reading device preferences")
     device_prefs = _collect_device_preferences(
-        pod, sample_rate, use_d2xx, config_overrides=config_overrides,
+        pod, rates, config_overrides=config_overrides,
     )
 
     # Shared queue for plot sink; PlotDisplay (main process) consumes from it.
     queue = mp.Queue(maxsize=2048)
-    plot_sink = PlotSink(queue, pod)
-    pvfs_sink = PvfsSink(args.output, pod, use_writer_process=True,
-                         device_preferences=device_prefs)
+    sinks = output_sinks(pod, rates, queue, args.output, device_prefs)
+    flow = DataFlow([(pod, sinks)])
 
-    # Extensible sink list: DataFlow + RxPy publish() fan out the same stream to every
-    # sink; each sink's flush(timestamp, packet) is called once per sample. Throughput
-    # is limited only by the slowest sink and the device—no extra queues or copies.
-    # To add more sinks (e.g. UDPSink, BufferSink, EDFSink), instantiate them with the
-    # same pod and append to this list.
-    sinks = [plot_sink, pvfs_sink]
-
-    network = [(pod, sinks)]
-    flow = DataFlow(network)
-
-    # When duration is set, stop streaming (and flush/close PVFS) after that
-    # many seconds.  The plot window stays open with frozen data so the user
-    # can inspect the recording.  Close the window manually to exit.
-    timer = None
-    if args.duration is not None:
-        def stop_recording() -> None:
-            print(f"\n{args.duration} s elapsed — stopping recording.  Close the plot window to exit.")
-            flow.stop_collection()
-
-        timer = threading.Timer(args.duration, stop_recording)
-        timer.daemon = True
-        timer.start()
-        print(f"Recording and plotting 8401HR at {sample_rate} Hz to {args.output} for {args.duration} s.")
-    else:
-        print(f"Starting 8401HR stream at {sample_rate} Hz to plot and {args.output}. Close the plot window to stop.")
-
-    flow.collect()
-
+    duration = args.duration if args.duration is not None else float("inf")
+    limit = f" for {duration} s" if args.duration is not None else ""
+    print(f"Starting plot and PVFS recording at {rates.output} sps per channel{limit} "
+          f"to {args.output}. Close the plot window to stop.", flush=True)
     try:
-        display = PlotDisplay(queue, window_sec=args.span, refresh_ms=40)
-        display.run()
-    except RuntimeError as e:
-        if "pyqtgraph" in str(e).lower() or "pyqt" in str(e).lower():
-            print("Plot display requires: pip install ptech-morelia[plot]", file=sys.stderr)
-            sys.exit(1)
-        raise
+        run_collection(flow, pod, queue, duration, args.span)
+    except RuntimeError as exc:
+        sys.exit(str(exc))
     finally:
-        if timer is not None:
-            try:
-                timer.cancel()
-            except Exception:
-                pass
-        flow.stop_collection()
-        try:
-            pod.cleanup()
-        except Exception:
-            pass
+        pod.cleanup()
 
     print("Done.")
 
 
 if __name__ == "__main__":
     main()
+elif __name__ == "__mp_main__" and "--debug" in sys.argv:
+    # Spawned Windows workers import the script without calling main().
+    enable_debug()

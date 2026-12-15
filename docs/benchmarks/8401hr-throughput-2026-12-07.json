@@ -1,0 +1,794 @@
+{
+  "date": "2026-12-07",
+  "base_commit": "afb2f62e4521654be616958a1236fea4f4caa3eb",
+  "cpu": "Intel Core i7-6700K",
+  "environment": {
+    "python": "3.12.9 | packaged by Anaconda, Inc. | (main, Feb  6 2025, 18:49:16) [MSC v.1929 64 bit (AMD64)]",
+    "platform": "Windows-11-10.0.26200-SP0",
+    "logical_cpus": 8,
+    "physical_cpus": 4,
+    "qt_platform": "offscreen",
+    "packages": {
+      "pypvfs": "1.0.9",
+      "numpy": "2.5.3",
+      "pyqtgraph": "0.14.0",
+      "PyQt6": "6.11.0",
+      "reactivex": "5.1.0"
+    }
+  },
+  "limitations": [
+    "Simulated unbounded wire source; no D2XX or USB costs measured.",
+    "Offscreen real Qt rendering.",
+    "Single sequential run per configuration; timings are machine/load dependent.",
+    "Rates are per channel. Readback waveform repeats every 256 frames.",
+    "Benchmark-only drain barrier and optional batching/bulk payload prototypes."
+  ],
+  "runs": [
+    {
+      "run": "v109_baseline/12000",
+      "channel_handle_fix": false,
+      "rate": 12000,
+      "seconds": 10.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 1,
+      "drain_before_stop": false,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 120000,
+      "source_seconds": 10.001231799999005,
+      "end_to_end_seconds": 10.369306799999322,
+      "source_sps": 11998.522022058518,
+      "end_to_end_sps": 11572.615442336786,
+      "acquisition_cpu_seconds": 8.484375,
+      "driver_calls": 120000,
+      "max_source_backlog_samples": 69,
+      "max_source_backlog_ms": 5.75,
+      "shutdown_seconds": 0.36807500000031723,
+      "max_writer_queue_messages": 55296,
+      "writer_queue_at_stop": 7,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 0,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 0,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 0,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 0,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": false
+      },
+      "plot_metrics": {
+        "samples_received": 19998,
+        "messages_received": 86,
+        "redraw_count": 228,
+        "mean_tick_ms": 11.717046491244938,
+        "max_tick_ms": 75.67469999958121,
+        "mean_frame_interval_ms": 47.132139647571385,
+        "max_frame_interval_ms": 104.30849999829661,
+        "active_redraw_count": 212,
+        "active_redraw_hz": 21.197388905636714,
+        "last_5s_mean_tick_ms": 14.342717757023829
+      }
+    },
+    {
+      "run": "v109_fixed_baseline/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 10.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 1,
+      "drain_before_stop": false,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 200000,
+      "source_seconds": 10.002272899999298,
+      "end_to_end_seconds": 13.243959100000211,
+      "source_sps": 19995.4552329815,
+      "end_to_end_sps": 15101.22452733917,
+      "acquisition_cpu_seconds": 10.859375,
+      "driver_calls": 200000,
+      "max_source_backlog_samples": 7239,
+      "max_source_backlog_ms": 361.95,
+      "shutdown_seconds": 3.2416862000009132,
+      "max_writer_queue_messages": 159728,
+      "writer_queue_at_stop": 160044,
+      "writer_exitcode": 0,
+      "worker_exitcode": -15,
+      "verification": {
+        "channels": [
+          {
+            "samples": 69253,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 69253,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 69253,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 69253,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": false
+      },
+      "plot_metrics": {
+        "samples_received": 19999,
+        "messages_received": 52,
+        "redraw_count": 373,
+        "mean_tick_ms": 16.238134852526844,
+        "max_tick_ms": 187.98599999900034,
+        "mean_frame_interval_ms": 48.337995698925475,
+        "max_frame_interval_ms": 228.30659999999625,
+        "active_redraw_count": 212,
+        "active_redraw_hz": 21.19518254696039,
+        "last_5s_mean_tick_ms": 13.046390654134457
+      }
+    },
+    {
+      "run": "v109_drain/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 10.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 1,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 200000,
+      "source_seconds": 10.001086099999156,
+      "end_to_end_seconds": 18.679933399998845,
+      "source_sps": 19997.828035898707,
+      "end_to_end_sps": 10706.676288257664,
+      "acquisition_cpu_seconds": 13.5625,
+      "driver_calls": 200000,
+      "max_source_backlog_samples": 1833,
+      "max_source_backlog_ms": 91.64999999999999,
+      "shutdown_seconds": 8.678847299999688,
+      "max_writer_queue_messages": 168801,
+      "writer_queue_at_stop": 169025,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 19999,
+        "messages_received": 52,
+        "redraw_count": 475,
+        "mean_tick_ms": 15.313790105206671,
+        "max_tick_ms": 74.26339999983611,
+        "mean_frame_interval_ms": 47.45279662447233,
+        "max_frame_interval_ms": 103.52469999997993,
+        "active_redraw_count": 212,
+        "active_redraw_hz": 21.19769771805263,
+        "last_5s_mean_tick_ms": 14.147357009278494
+      }
+    },
+    {
+      "run": "v109_batch/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 10.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 256,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 200000,
+      "source_seconds": 10.000651000000289,
+      "end_to_end_seconds": 11.175372800000332,
+      "source_sps": 19998.698084754105,
+      "end_to_end_sps": 17896.49469232866,
+      "acquisition_cpu_seconds": 8.03125,
+      "driver_calls": 200000,
+      "max_source_backlog_samples": 414,
+      "max_source_backlog_ms": 20.7,
+      "shutdown_seconds": 1.174721800000043,
+      "max_writer_queue_messages": 356,
+      "writer_queue_at_stop": 1,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 19999,
+        "messages_received": 52,
+        "redraw_count": 309,
+        "mean_tick_ms": 12.577613268667465,
+        "max_tick_ms": 78.72820000011416,
+        "mean_frame_interval_ms": 47.27703766233295,
+        "max_frame_interval_ms": 108.7733999993361,
+        "active_redraw_count": 212,
+        "active_redraw_hz": 21.19861996983935,
+        "last_5s_mean_tick_ms": 12.613942990696007,
+        "last_5s_redraw_hz": 21.4
+      }
+    },
+    {
+      "run": "v109_both/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 10.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": true,
+      "ipc_batch": 256,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 200000,
+      "source_seconds": 10.359234400000787,
+      "end_to_end_seconds": 11.126914599999509,
+      "source_sps": 19306.44604392626,
+      "end_to_end_sps": 17974.43470987086,
+      "acquisition_cpu_seconds": 8.6875,
+      "driver_calls": 200000,
+      "max_source_backlog_samples": 9666,
+      "max_source_backlog_ms": 483.3,
+      "shutdown_seconds": 0.767680199998722,
+      "max_writer_queue_messages": 356,
+      "writer_queue_at_stop": 1,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 19999,
+        "messages_received": 52,
+        "redraw_count": 297,
+        "mean_tick_ms": 13.917301346749326,
+        "max_tick_ms": 69.20650000029127,
+        "mean_frame_interval_ms": 48.09391418919133,
+        "max_frame_interval_ms": 98.12890000102925,
+        "active_redraw_count": 213,
+        "active_redraw_hz": 20.561365036781464,
+        "last_5s_mean_tick_ms": 18.64204509806144,
+        "last_5s_redraw_hz": 20.4
+      }
+    },
+    {
+      "run": "v109_both/40000",
+      "channel_handle_fix": true,
+      "rate": 40000,
+      "seconds": 10.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": true,
+      "ipc_batch": 256,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 400000,
+      "source_seconds": 15.00085829999989,
+      "end_to_end_seconds": 15.755859200000486,
+      "source_sps": 26665.14088730529,
+      "end_to_end_sps": 25387.380968724807,
+      "acquisition_cpu_seconds": 16.171875,
+      "driver_calls": 400000,
+      "max_source_backlog_samples": 129856,
+      "max_source_backlog_ms": 3246.4,
+      "shutdown_seconds": 0.7550009000005957,
+      "max_writer_queue_messages": 477,
+      "writer_queue_at_stop": 2,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 400000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 400000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 400000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 400000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 19999,
+        "messages_received": 27,
+        "redraw_count": 460,
+        "mean_tick_ms": 11.841910869565176,
+        "max_tick_ms": 42.651400000977446,
+        "mean_frame_interval_ms": 47.35363529411771,
+        "max_frame_interval_ms": 100.2652000006492,
+        "active_redraw_count": 317,
+        "active_redraw_hz": 21.13212415318944,
+        "last_5s_mean_tick_ms": 14.103394285709891,
+        "last_5s_redraw_hz": 21.0
+      }
+    },
+    {
+      "run": "v109_long_baseline/12000",
+      "channel_handle_fix": true,
+      "rate": 12000,
+      "seconds": 60.0,
+      "warmup": 6.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 1,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 720000,
+      "source_seconds": 60.00027699999919,
+      "end_to_end_seconds": 61.26310240000021,
+      "source_sps": 11999.944600255925,
+      "end_to_end_sps": 11752.587965574488,
+      "acquisition_cpu_seconds": 54.125,
+      "driver_calls": 720000,
+      "max_source_backlog_samples": 728,
+      "max_source_backlog_ms": 60.666666666666664,
+      "shutdown_seconds": 1.2628254000010202,
+      "max_writer_queue_messages": 21476,
+      "writer_queue_at_stop": 1,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 720000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 720000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 720000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 720000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 119998,
+        "messages_received": 502,
+        "redraw_count": 1165,
+        "mean_tick_ms": 34.82034901287895,
+        "max_tick_ms": 184.429299999465,
+        "mean_frame_interval_ms": 67.06529690721588,
+        "max_frame_interval_ms": 194.1514999998617,
+        "active_redraw_count": 910,
+        "active_redraw_hz": 15.166596647545683,
+        "last_5s_mean_tick_ms": 66.86203962265111,
+        "last_5s_redraw_hz": 10.6
+      }
+    },
+    {
+      "run": "v109_long_baseline20k/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 60.0,
+      "warmup": 6.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 1,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 1200000,
+      "source_seconds": 60.002147299999706,
+      "end_to_end_seconds": 104.66176960000121,
+      "source_sps": 19999.28425894861,
+      "end_to_end_sps": 11465.504592423651,
+      "acquisition_cpu_seconds": 83.0,
+      "driver_calls": 1200000,
+      "max_source_backlog_samples": 6034,
+      "max_source_backlog_ms": 301.70000000000005,
+      "shutdown_seconds": 44.6596223000015,
+      "max_writer_queue_messages": 929211,
+      "writer_queue_at_stop": 929727,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 119999,
+        "messages_received": 302,
+        "redraw_count": 1721,
+        "mean_tick_ms": 44.32796833236589,
+        "max_tick_ms": 177.72030000014638,
+        "mean_frame_interval_ms": 74.68190441860463,
+        "max_frame_interval_ms": 195.53709999854618,
+        "active_redraw_count": 946,
+        "active_redraw_hz": 15.766102424137822,
+        "last_5s_mean_tick_ms": 63.15803773604956,
+        "last_5s_redraw_hz": 10.6
+      }
+    },
+    {
+      "run": "v109_long_batch/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 60.0,
+      "warmup": 6.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": false,
+      "ipc_batch": 256,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 1200000,
+      "source_seconds": 60.00033839999924,
+      "end_to_end_seconds": 61.32567369999924,
+      "source_sps": 19999.887200636444,
+      "end_to_end_sps": 19567.66110504245,
+      "acquisition_cpu_seconds": 51.8125,
+      "driver_calls": 1200000,
+      "max_source_backlog_samples": 7411,
+      "max_source_backlog_ms": 370.55,
+      "shutdown_seconds": 1.325335300000006,
+      "max_writer_queue_messages": 77,
+      "writer_queue_at_stop": 1,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 119999,
+        "messages_received": 302,
+        "redraw_count": 1269,
+        "mean_tick_ms": 36.32880173364328,
+        "max_tick_ms": 166.83830000147282,
+        "mean_frame_interval_ms": 67.2695215299694,
+        "max_frame_interval_ms": 187.7767000005406,
+        "active_redraw_count": 941,
+        "active_redraw_hz": 15.68324487983241,
+        "last_5s_mean_tick_ms": 62.282016981009534,
+        "last_5s_redraw_hz": 10.6
+      }
+    },
+    {
+      "run": "v109_long_both/20000",
+      "channel_handle_fix": true,
+      "rate": 20000,
+      "seconds": 60.0,
+      "warmup": 6.0,
+      "paced": true,
+      "storage": "process",
+      "plot": true,
+      "bulk_pvfs": true,
+      "ipc_batch": 256,
+      "drain_before_stop": true,
+      "call_us": 0,
+      "read_frames": 1,
+      "source_samples": 1200000,
+      "source_seconds": 60.00040290000106,
+      "end_to_end_seconds": 60.83658760000071,
+      "source_sps": 19999.865700901464,
+      "end_to_end_sps": 19724.972213924535,
+      "acquisition_cpu_seconds": 51.28125,
+      "driver_calls": 1200000,
+      "max_source_backlog_samples": 3121,
+      "max_source_backlog_ms": 156.04999999999998,
+      "shutdown_seconds": 0.8361846999996487,
+      "max_writer_queue_messages": 6,
+      "writer_queue_at_stop": 1,
+      "writer_exitcode": 0,
+      "worker_exitcode": 0,
+      "verification": {
+        "channels": [
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          },
+          {
+            "samples": 1200000,
+            "nan": 0,
+            "values_and_order_ok": true
+          }
+        ],
+        "ok": true
+      },
+      "plot_metrics": {
+        "samples_received": 119999,
+        "messages_received": 302,
+        "redraw_count": 1265,
+        "mean_tick_ms": 37.10068039524012,
+        "max_tick_ms": 159.02850000020408,
+        "mean_frame_interval_ms": 67.26577151898795,
+        "max_frame_interval_ms": 187.55130000135978,
+        "active_redraw_count": 937,
+        "active_redraw_hz": 15.616561801453892,
+        "last_5s_mean_tick_ms": 64.23902452836458,
+        "last_5s_redraw_hz": 10.6
+      }
+    }
+  ],
+  "profiled_pvfs_block_comparison": {
+    "results": [
+      {
+        "bulk": false,
+        "rate": 20000,
+        "blocks": 3,
+        "seconds_profiled": 2.848526600000696,
+        "cpu_seconds_profiled": 2.25,
+        "channel_sps_profiled": 21063.52104978951,
+        "channel_file_hashes": [
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "7ce1a38bef64235ee4472daf770e89fd401058f5620e585292f3080d2000b960"
+            }
+          ],
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "42efd91a96922aa0965439b2184eaafd9eaa09485614b0505472d8b8dbee113e"
+            }
+          ],
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "ed2440b9027060de5ac89758191d802c9b9d85b016f90601e371c87cd5cb52d6"
+            }
+          ],
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "dc2f7dfbb62442f7ce7dddd0e6f325f2e7946a9cd2bc872c90bb68accef768b1"
+            }
+          ]
+        ]
+      },
+      {
+        "bulk": true,
+        "rate": 20000,
+        "blocks": 3,
+        "seconds_profiled": 0.8144628999998531,
+        "cpu_seconds_profiled": 0.15625,
+        "channel_sps_profiled": 73668.18058871782,
+        "channel_file_hashes": [
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "7ce1a38bef64235ee4472daf770e89fd401058f5620e585292f3080d2000b960"
+            }
+          ],
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "42efd91a96922aa0965439b2184eaafd9eaa09485614b0505472d8b8dbee113e"
+            }
+          ],
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "ed2440b9027060de5ac89758191d802c9b9d85b016f90601e371c87cd5cb52d6"
+            }
+          ],
+          [
+            {
+              "size": 1176,
+              "sha256": "0ee98673d72ae0adf05e9262d38897eed7bdb65c4b44d67c1bd0665e6f164d2e"
+            },
+            {
+              "size": 240140,
+              "sha256": "dc2f7dfbb62442f7ce7dddd0e6f325f2e7946a9cd2bc872c90bb68accef768b1"
+            }
+          ]
+        ]
+      }
+    ],
+    "index_and_data_files_byte_identical": true
+  }
+}
