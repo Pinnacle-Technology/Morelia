@@ -72,8 +72,7 @@ The setup of streaming to the dashboard is similar to that of the previous page:
    # Connect to an 8206HR devices on on /dev/ttyUSB0-2 and set the preamplifer gain to 10.
    pod_1 = Pod8206HR('/dev/ttyUSB0', 10)
     
-   # Change the sample rate of pod_2 to be 1300 Hz.
-   pod_1.sample_rate = 1300
+   pod_1.prepare_sample_rate(1000)
 
    # Create InfluxDB Sinks.
    influx_sink_1 = InfluxSink(pod_1)

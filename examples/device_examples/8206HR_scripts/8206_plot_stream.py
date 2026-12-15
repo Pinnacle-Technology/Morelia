@@ -55,50 +55,6 @@ def list_d2xx_devices():
         return []
 
 
-def _set_sample_rate(pod: Pod8206HR, sample_rate: int, use_d2xx: bool) -> None:
-    """Set and verify the 8206HR sample rate."""
-    port_was_open = pod._port is not None
-    try:
-        if not port_was_open:
-            pod.open_port()
-
-        # Ensure streaming is stopped before changing sample rate
-        try:
-            pod.write_packet("STREAM", 0)
-            time.sleep(0.1)
-            while True:
-                try:
-                    pod.read_pod_packet(timeout_sec=0.1)
-                except TimeoutError:
-                    break
-        except Exception as e:
-            print(f"Warning: Could not ensure streaming is stopped before setting sample rate: {e}")
-
-        pod.write_read("SET SAMPLE RATE", sample_rate, timeout_sec=5)
-
-        # Verify sample rate
-        try:
-            rate_response = pod.write_read("GET SAMPLE RATE", timeout_sec=5)
-            actual_rate = rate_response.payload[0] if rate_response.payload else None
-            if actual_rate != sample_rate:
-                print(
-                    f"Warning: Requested sample rate {sample_rate} Hz but device reports {actual_rate}. "
-                    "Continuing anyway."
-                )
-        except Exception as e:
-            print(f"Warning: Could not verify sample rate after setting to {sample_rate} Hz: {e}")
-
-        pod._sample_rate = (sample_rate,)
-    except Exception as e:
-        print(f"Warning: Could not set sample rate to {sample_rate} Hz: {e}")
-    finally:
-        if not port_was_open and use_d2xx and getattr(pod, "_port", None) is not None:
-            try:
-                pod.close_port()
-            except Exception:
-                pass
-
-
 def _save_device_config(pod: Pod8206HR, filepath: str, use_d2xx: bool) -> None:
     """Read the device's current configuration and write it to a TOML file."""
     filepath = os.path.abspath(filepath)
@@ -150,7 +106,7 @@ def _load_and_apply_config(
     config = toml.load(filepath)
 
     # Extract sample_rate from config before applying (handled separately
-    # by _set_sample_rate which also stops streaming and verifies).
+    # by prepare_sample_rate which also stops streaming and verifies).
     config_sample_rate = None
     sr_section = config.get("sample_rate")
     if isinstance(sr_section, dict):
@@ -158,7 +114,7 @@ def _load_and_apply_config(
         if not sr_section:
             config.pop("sample_rate", None)
     elif isinstance(sr_section, (int, float)):
-        config_sample_rate = int(sr_section)
+        config_sample_rate = sr_section
         config.pop("sample_rate", None)
 
     # Strip any remaining keys that the CLI explicitly overrides
@@ -324,10 +280,13 @@ def main():
             )
 
     # Resolve final sample rate: CLI > config file > default (1000)
-    sample_rate = args.sample_rate or config_sample_rate or 1000
+    requested = args.sample_rate if args.sample_rate is not None else config_sample_rate
+    try:
+        sample_rate = pod.prepare_sample_rate(1000 if requested is None else requested)
+    except Exception as exc:
+        pod.cleanup()
+        sys.exit(f"Unable to configure the 8206HR sample rate: {exc}")
 
-    # Set sample rate on device so worker uses it (and include in get_dict for timestamping)
-    _set_sample_rate(pod, sample_rate, use_d2xx=use_d2xx)
 
     # Optional: verify device type (8206HR = type 48)
     port_was_open = pod._port is not None

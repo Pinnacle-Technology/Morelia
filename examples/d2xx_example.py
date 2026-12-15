@@ -15,6 +15,11 @@ Requirements (choose one based on your platform):
 See docs/D2XX_SETUP.md for detailed setup instructions.
 """
 
+from pathlib import Path
+import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
+
 from Morelia.Devices import Pod8206HR
 from Morelia.Stream.sink import EDFSink
 from Morelia.Stream.data_flow import DataFlow
@@ -71,16 +76,11 @@ if __name__ == "__main__":
     # D2XX uses 115200 baud with RTS/CTS handshake (configured in D2XXComm)
     pod_1 = Pod8206HR(port, 100, use_d2xx=use_d2xx, baudrate=115200)
     
-    # Create EDF sink
-    edf_dump_1 = EDFSink('dump_1_d2xx.edf', pod_1)
-    
-    # Create mapping and flowgraph
-    mapping = [(pod_1, [edf_dump_1])]
-    flowgraph = DataFlow(mapping)
-    
-    # Collect data for 60 seconds
-    print("Starting data collection with D2XX...", flush=True)
     try:
+        rate = pod_1.prepare_sample_rate()
+        edf_dump_1 = EDFSink('dump_1_d2xx.edf', pod_1)
+        flowgraph = DataFlow([(pod_1, [edf_dump_1])])
+        print(f"Starting data collection at {rate} sps per channel...", flush=True)
         flowgraph.collect_for_seconds(60)
     finally:
         # Ensure cleanup happens even if there's an error

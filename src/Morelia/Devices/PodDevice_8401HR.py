@@ -1,7 +1,8 @@
 # local imports 
-from Morelia.Devices import AcquisitionDevice, Pod, Preamp
+from Morelia.Devices import Pod, Preamp
+from Morelia.Devices._buffered_8401 import _Buffered8401
 from Morelia.Devices.preamp_config import lookup_preamp_config, ChannelConfig
-from Morelia.packet import ControlPacket, PodPacket, PrimaryChannelMode, SecondaryChannelMode
+from Morelia.packet import ControlPacket, PrimaryChannelMode, SecondaryChannelMode
 from Morelia.packet.data import DataPacket8401HR
 import Morelia.packet.conversion as conv
 import Morelia.packet.legacy.Packet as Packet
@@ -27,7 +28,7 @@ __license__     = "New BSD License"
 __copyright__   = "Copyright (c) 2023, Thresa Kelly"
 __email__       = "sales@pinnaclet.com"
 
-class Pod8401HR(AcquisitionDevice) : 
+class Pod8401HR(_Buffered8401):
     """
     Pod8401HR handles communication using an 8401HR POD device. 
 
@@ -77,7 +78,7 @@ class Pod8401HR(AcquisitionDevice) :
         """
 
              # initialize POD_Basics
-        super().__init__(port, 10000, baudrate=baudrate, device_name=device_name, use_d2xx=use_d2xx) 
+        super().__init__(port, 20000, baudrate=baudrate, device_name=device_name, use_d2xx=use_d2xx)
 
         self._init_device(
             preamp=preamp,
@@ -944,48 +945,7 @@ class Pod8401HR(AcquisitionDevice) :
     # Fixed size of 8401HR binary data packet: STX(1) + cmd(4) + payload(23) + checksum(2) + ETX(1) = 31 bytes
     _STREAMING_PACKET_LEN = 31
 
-    def read_pod_packet_streaming(self, timeout_sec: float = 0.1, validate_checksum: bool = True):
-        """Read one packet (data or control) using a single read(31) when aligned. Use in streaming mode for higher throughput.
-
-        When a fixed-size block is a complete data packet (31 bytes, ends with ETX), returns DataPacket8401HR.
-        When the block starts with STX but does not end with ETX (e.g. control packet), reads to ETX, parses as
-        ControlPacket, and returns it so the pipeline can deliver it to read_queue for mixed traffic.
-        Raises TimeoutError if no data in timeout_sec.
-        """
-        if self._port is None:
-            raise TypeError("PortIO object does not exist!")
-        n = Pod8401HR._STREAMING_PACKET_LEN
-        while True:
-            data = self._port.read(n, timeout_sec)
-            if data is None or len(data) < n:
-                raise TimeoutError("No data received from device within timeout (streaming read)")
-            if data[0:1] != PodPacket.STX:
-                while True:
-                    b = self._port.read(1, timeout_sec)
-                    if b is None or len(b) == 0:
-                        raise TimeoutError("No data received from device within timeout (streaming sync)")
-                    if b == PodPacket.STX:
-                        break
-                rest = self._port.read(n - 1, timeout_sec)
-                if rest is None or len(rest) < n - 1:
-                    raise TimeoutError("No data received from device within timeout (streaming read after sync)")
-                data = b + rest
-            if data[-1:] != PodPacket.ETX:
-                # Variable-length packet (e.g. control) - read to ETX and try to deliver as ControlPacket
-                while data[-1:] != PodPacket.ETX:
-                    b = self._port.read(1, timeout_sec)
-                    if b is None or len(b) == 0:
-                        raise TimeoutError("No data received from device within timeout (streaming read to ETX)")
-                    data = data + b
-                if validate_checksum and not self._validate_checksum(data):
-                    continue  # discard bad packet and retry
-                try:
-                    return self._control_packet_factory(data)
-                except Exception:
-                    continue  # not a valid control packet, discard and retry
-            if validate_checksum and not self._validate_checksum(data):
-                raise Exception("Bad checksum for binary POD packet read (streaming).")
-            return self._stream_packet_factory(data)
+    _stream_frame_lengths = {0xB5: _STREAMING_PACKET_LEN}
 
     def get_dict(self):
         return {

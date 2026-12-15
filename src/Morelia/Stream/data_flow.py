@@ -41,6 +41,7 @@ class DataFlow:
         self._manual_stop_events: list[mp.Event] = [] #events that stop collection stored here.
         self._network = network
         self._workers: list[mp.Process] = []
+        self._last_exitcodes: tuple[int | None, ...] = ()
 
     def stop_collection(self, join_timeout_sec: float = 15.0) -> None:
         """Stop collecting data.
@@ -56,16 +57,20 @@ class DataFlow:
 
         self._manual_stop_events = []
 
+        codes = []
         for worker in self._workers:
             worker.join(timeout=join_timeout_sec)
             if worker.is_alive():
                 worker.terminate()
                 worker.join(timeout=1.0)
+            codes.append(worker.exitcode)
             try:
                 worker.close()
             except Exception:
                 pass
 
+        if codes:
+            self._last_exitcodes = tuple(codes)
         self._workers = []
 
     def collect_for_seconds(self, duration_sec: float) -> None:
@@ -77,14 +82,18 @@ class DataFlow:
 
         for worker in self._workers:
             worker.join()
-            worker.close()
+        self.stop_collection()
+        if any(self.worker_exitcodes):
+            raise RuntimeError(f"Acquisition failed with worker exit codes {self.worker_exitcodes}")
 
-        #clear out manual stop events.
-        self._manual_stop_events = []
+    def collect(self, duration_sec: float = float('inf')) -> None:
+        """Start collection without blocking. An optional duration starts at streaming."""
+        self._start_collecting(duration_sec)
 
-    def collect(self) -> None:
-        """Collect until ``stop_collection`` is called."""
-        self._start_collecting()
+    @property
+    def worker_exitcodes(self) -> tuple[int | None, ...]:
+        """Exit codes for the current or last collection, with None while running."""
+        return tuple(worker.exitcode for worker in self._workers) or self._last_exitcodes
 
     def _start_collecting(self, duration_sec: float = float('inf')) -> None:
         """Collect data from all sources and all sinks for `duration_sec` seconds.

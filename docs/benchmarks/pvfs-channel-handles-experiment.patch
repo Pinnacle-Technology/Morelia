@@ -1,0 +1,94 @@
+diff --git a/src/Morelia/Stream/sink/pvfs_sink.py b/src/Morelia/Stream/sink/pvfs_sink.py
+index 61bf99e4..697c28fc 100644
+--- a/src/Morelia/Stream/sink/pvfs_sink.py
++++ b/src/Morelia/Stream/sink/pvfs_sink.py
+@@ -72,12 +72,14 @@ def _pvfs_writer_target(
+         description="Streamed data from Morelia data collection",
+         start_time=start_time,
+     )
++    channel_files = {}
+     for ch_name, unit in zip(channels, units):
+         idf = pvfs_data.create_channel(ch_name, data_rate=sample_rate, unit=unit or "uV")
+         if idf is None:
+             print(f"[PvfsWriter] ERROR: Failed to create channel {ch_name}", file=sys.stderr, flush=True)
+             return
+         idf._delta_time = HighTime(0, 1.0 / sample_rate)
++        channel_files[ch_name] = idf
+ 
+     if device_preferences:
+         pvfs_data.set_device_preferences(device_preferences)
+@@ -94,9 +96,8 @@ def _pvfs_writer_target(
+         n = len(buf[0])
+         block_start = HighTime.from_seconds(start_time.to_seconds() + samples_written / sample_rate)
+         for ch_name, ch_buf in zip(channels, buf):
+-            idf = pvfs_data._indexed_data_files.get(ch_name)
+-            if idf is not None:
+-                idf.append_block(block_start, ch_buf)
++            idf = channel_files[ch_name]
++            idf.append_block(block_start, ch_buf)
+         samples_written += n
+         for b in buf:
+             b.clear()
+@@ -129,7 +130,7 @@ def _pvfs_writer_target(
+ 
+     drain_queue()
+     write_buf()
+-    for idf in pvfs_data._indexed_data_files.values():
++    for idf in channel_files.values():
+         if idf is not None:
+             idf.flush(synchronous=True)
+     pvfs_data.flush(synchronous=True)
+@@ -174,6 +175,9 @@ class PvfsSink(SinkInterface):
+ 
+         self._buffer = [ [] for _ in self._channels ]
+         self._pvfs_data: PvfsDataFile | None = None
++        # Retain public create_channel() results. pypvfs 1.0.9 keys its private
++        # _indexed_data_files mapping by channel ID, not by display name.
++        self._channel_files: dict = {}
+         self._start_time: HighTime | None = None
+         self._samples_written = 0
+         self._use_writer_process = use_writer_process
+@@ -235,6 +239,7 @@ class PvfsSink(SinkInterface):
+             start_time=self._start_time,
+         )
+ 
++        self._channel_files = {}
+         for ch_name, unit in zip(self._channels, self._units):
+             idf = self._pvfs_data.create_channel(
+                 ch_name, data_rate=sample_rate, unit=unit or "uV"
+@@ -242,6 +247,7 @@ class PvfsSink(SinkInterface):
+             if idf is None:
+                 raise RuntimeError(f"Failed to create PVFS channel {ch_name}")
+             idf._delta_time = HighTime(0, 1.0 / sample_rate)
++            self._channel_files[ch_name] = idf
+ 
+         if self._device_preferences:
+             self._pvfs_data.set_device_preferences(self._device_preferences)
+@@ -276,7 +282,7 @@ class PvfsSink(SinkInterface):
+ 
+         if self._pvfs_data is not None:
+             try:
+-                for idf in self._pvfs_data._indexed_data_files.values():
++                for idf in self._channel_files.values():
+                     if idf is not None:
+                         idf.flush(synchronous=True)
+                 self._pvfs_data.flush(synchronous=True)
+@@ -287,6 +293,7 @@ class PvfsSink(SinkInterface):
+                 print(f"Warning: Error closing PVFS file: {type(e).__name__}: {e}", file=sys.stderr)
+             finally:
+                 self._pvfs_data = None
++                self._channel_files = {}
+         return False
+ 
+     def flush(self, timestamp: int, packet: DataPacket) -> None:
+@@ -335,9 +342,7 @@ class PvfsSink(SinkInterface):
+         )
+ 
+         for ch_name, buf in zip(self._channels, self._buffer):
+-            idf = self._pvfs_data._indexed_data_files.get(ch_name)
+-            if idf is None:
+-                continue
++            idf = self._channel_files[ch_name]
+             result = idf.append_block(block_start, buf)
+             if result != 0:
+                 print(

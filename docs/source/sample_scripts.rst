@@ -144,17 +144,14 @@ Examples of what a script might look like for each pod device that Morelia curre
               ("pod_3", pod_3), 
               ("pod_4", pod_4)]
 
-  # update the sample rates of all of the pod devices to 500 
-  for name, pod in pod_list:
-    pod.sample_rate = 500
-    sample_rate = pod.write_read('GET SAMPLE RATE').payload[0]
-    print(f"Sample rate value of {name} after update to 500: {sample_rate}")
-
-  # update the sample rates of all of the pod devices to 2000 (maximum)
-  for name, pod in pod_list:
-    pod.sample_rate = 2000
-    sample_rate = pod.write_read('GET SAMPLE RATE').payload[0]
-    print(f"Sample rate value of {name} after update to 2000: {sample_rate}")
+  # Verify each requested rate directly on the device.
+  for requested in (1000, 2000):
+    for name, pod in pod_list:
+      pod.sample_rate = requested
+      actual = pod.write_read('GET SAMPLE RATE').payload[0]
+      if actual != requested:
+        raise RuntimeError(f"{name} reported {actual} sps, expected {requested}")
+      print(f"{name} is running at {actual} sps")
 
   # update the TTL of all of the pod devices to 0 
   for name, pod in pod_list:

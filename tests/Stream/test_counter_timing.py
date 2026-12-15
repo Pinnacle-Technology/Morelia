@@ -50,7 +50,7 @@ def replay(device, counters, arrivals=None, wall_jump=0, operator=None, prime_hr
             clock.wall = 1_800_000_000_000_000_000 + arrival + (wall_jump if i else 0)
             observer.on_next(packet(counter, batched))
         observer.on_completed()
-    with patch("Morelia.Stream.timing.time.monotonic_ns", side_effect=lambda: clock.mono), \
+    with patch("Morelia.Stream.timing.time.perf_counter_ns", side_effect=lambda: clock.mono), \
          patch("Morelia.Stream.timing.time.time_ns", side_effect=lambda: clock.wall):
         rx.create(emit).pipe(operator or timestamp_with_counters(device)).subscribe(result.append, errors.append)
     if errors:
@@ -59,6 +59,83 @@ def replay(device, counters, arrivals=None, wall_jump=0, operator=None, prime_hr
 
 
 class CounterTimingTests(unittest.TestCase):
+    def test_clean_stream_reports_zero_events_at_shutdown(self):
+        with self.assertLogs("Morelia.Stream.timing", level="INFO") as logs:
+            replay(pod(Pod8206HR), [254, 255, 0, 1])
+        self.assertEqual(logs.records[-1].counter_resyncs, 0)
+        self.assertIn("packets backfilled=0", logs.output[-1])
+
+    def test_8401hr_20k_uses_high_resolution_clock_and_reports_buffered_delays(self):
+        device = pod(Pod8401HR, 20000)
+        arrivals = [i * 50_000 for i in range(1000)]
+        coarse = [t // 15_625_000 * 15_625_000 for t in arrivals]
+        counters = [i % 256 for i in range(1000)]
+        with patch("Morelia.Stream.timing.time.monotonic_ns", side_effect=coarse):
+            with self.assertNoLogs("Morelia.Stream.timing", level="WARNING"):
+                rows = replay(device, counters, arrivals)
+        self.assertEqual(len(rows), 1000)
+        self.assertEqual(rows[-1][0] - rows[0][0], 999 * 50_000)
+        arrivals[-1] += 13_000_000
+        with self.assertLogs("Morelia.Stream.timing", level="DEBUG") as logs:
+            rows = replay(device, counters, arrivals)
+        self.assertFalse(any(r.levelname == "WARNING" for r in logs.records))
+        self.assertIn("likely buffered delay", " ".join(logs.output))
+        self.assertEqual(rows[-1][0] - rows[-2][0], 13_050_000)
+        self.assertEqual(len(rows), len(counters))
+
+    def test_buffered_burst_across_wrap_is_summarized_and_loss_still_warns(self):
+        device = pod(Pod8401HR, 20000)
+        # Prime the probe, then reproduce the first three delays in the hardware log.
+        counters = list(range(255)) + [255, 0, 1, 4, 6]
+        arrivals = [i * 50_000 for i in range(255)]
+        for delay in (14_290_000, 20_210_000, 19_550_000, 18_000_000, 100_000):
+            arrivals.append(arrivals[-1] + delay)
+        with self.assertLogs("Morelia.Stream.timing", level="DEBUG") as logs:
+            rows = replay(device, counters, arrivals)
+        debug = [r.getMessage() for r in logs.records if r.levelname == "DEBUG"]
+        warnings = [r.getMessage() for r in logs.records if r.levelname == "WARNING"]
+        self.assertEqual(len(debug), 1)
+        self.assertIn("counter 254 -> 255", debug[0])
+        self.assertEqual(len(warnings), 2)
+        self.assertIn("probable packet loss after interruption", warnings[0])
+        self.assertIn("counter 1 -> 4", warnings[0])
+        self.assertIn("backfilling 1", warnings[1])
+        self.assertEqual(logs.records[-1].counter_resyncs, 4)
+        self.assertIn("likely buffered delays=3", logs.output[-1])
+        self.assertIn("packets backfilled=1", logs.output[-1])
+        self.assertEqual([p.packet_counter for _, p in rows[-6:]], [255, 0, 1, 4, 5, 6])
+        self.assertIsInstance(rows[-2][1], MissingDataPacket)
+
+    def test_warning_window_expires_and_does_not_leak_between_subscriptions(self):
+        device = pod(Pod8206HR, 20000)
+        operator = timestamp_with_counters(device)
+        for _ in range(2):
+            with self.assertLogs("Morelia.Stream.timing", level="WARNING") as logs:
+                rows = replay(device, [0, 2, 4, 6], [0, 15_000_000, 30_000_000, 5_015_000_000],
+                              operator=operator)
+            self.assertEqual(len(logs.output), 2)
+            self.assertIn("counter 0 -> 2", logs.output[0])
+            self.assertIn("counter 4 -> 6", logs.output[1])
+            self.assertEqual(len(rows), 4)
+
+    def test_unverified_stalled_and_long_interruptions_are_not_downgraded(self):
+        for prime, step, delay in ((False, 1, 15_000_000), (True, 0, 15_000_000),
+                                   (True, 1, 6_000_000_000)):
+            with self.subTest(prime=prime, step=step, delay=delay):
+                with self.assertLogs("Morelia.Stream.timing", level="WARNING") as logs:
+                    rows = replay(pod(Pod8206HR, 20000), [255, (255 + step) % 256],
+                                  [0, delay], prime_hr=prime)
+                self.assertIn("ambiguous interruption", logs.output[0])
+                self.assertEqual(len(rows), 2)
+
+    def test_repeated_recoverable_gaps_keep_all_nan_positions(self):
+        with self.assertLogs("Morelia.Stream.timing", level="INFO") as logs:
+            rows = replay(pod(Pod8206HR), [1, 3, 6, 8])
+        self.assertEqual([p.packet_counter for _, p in rows if isinstance(p, MissingDataPacket)],
+                         [2, 4, 5, 7])
+        self.assertEqual(sum(r.levelname == "WARNING" for r in logs.records), 1)
+        self.assertIn("recoverable gaps=3, packets backfilled=4", logs.output[-1])
+
     def test_wire_counter_offsets_and_endianness(self):
         for cls, size, offset, encoded, expected in (
             (DataPacket8206HR, 16, 5, b"\xfe", 254),
@@ -194,7 +271,8 @@ class CounterTimingTests(unittest.TestCase):
             out = replay(pod(Pod8206HR), counters)
         self.assertEqual(len(out), len(counters))
         self.assertFalse(any(isinstance(p, MissingDataPacket) for _, p in out))
-        self.assertEqual(len(logs.output), 3)
+        self.assertEqual(len(logs.output), 2)
+        self.assertIn("exceeds backfill limit", logs.output[0])
         self.assertIn("counter disabled", logs.output[-1])
 
     def test_losses_count_toward_measured_rate_and_wall_clock_changes_do_not(self):

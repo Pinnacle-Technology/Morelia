@@ -1,7 +1,8 @@
 # local imports 
-from Morelia.Devices import AcquisitionDevice, Pod, Preamp
+from Morelia.Devices import Pod, Preamp
+from Morelia.Devices._buffered_8401 import _Buffered8401
 from Morelia.Devices.preamp_config import lookup_preamp_config, ChannelConfig
-from Morelia.packet import ControlPacket, PodPacket, PrimaryChannelMode, SecondaryChannelMode
+from Morelia.packet import ControlPacket, PrimaryChannelMode, SecondaryChannelMode
 from Morelia.packet.data.data_packet_8401hs import DataPacket8401HS
 import Morelia.packet.conversion as conv
 import Morelia.packet.legacy.Packet as Packet
@@ -27,7 +28,7 @@ __license__     = "New BSD License"
 __copyright__   = "Copyright (c) 2023, Thresa Kelly"
 __email__       = "sales@pinnaclet.com"
 
-class Pod8401HS(AcquisitionDevice) : 
+class Pod8401HS(_Buffered8401):
     """
     Pod8401HS handles communication using an 8401HS POD device. 
 
@@ -945,18 +946,16 @@ class Pod8401HS(AcquisitionDevice) :
             raise ValueError("Invalid HS packet checksum")
         return self._stream_packet_factory(packet)
 
-    def read_pod_packet_streaming(self, timeout_sec: float = 0.1, validate_checksum: bool = True):
-        if self._port is None:
-            raise TypeError("PortIO object does not exist!")
-        while self._read_exact(1, timeout_sec) != PodPacket.STX:
-            pass
-        header = PodPacket.STX + self._read_exact(4, timeout_sec)
-        cmd = conv.ascii_bytes_to_int(header[1:5])
-        if cmd in DataPacket8401HS.PAYLOAD_LENGTHS:
-            return self._read_binary(header, validate_checksum, timeout_sec)
-        if not self._commands.does_command_exist(cmd):
-            raise ValueError(f"Unknown HS command: {cmd}")
-        return self._read_standard(header, validate_checksum)
+    # Binary2 and Binary3 share the five-byte header and three-byte trailer.
+    _stream_frame_lengths = {
+        cmd: length + 8 for cmd, length in DataPacket8401HS.PAYLOAD_LENGTHS.items()
+    }
+
+    def _stream_control_packet(self, command, raw):
+        if not self._commands.does_command_exist(command):
+            self.stream_discarded_bytes += len(raw)
+            raise ValueError(f"Unknown HS command: {command}")
+        return self._control_packet_factory(raw)
 
     def get_dict(self):
         return {

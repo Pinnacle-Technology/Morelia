@@ -163,19 +163,11 @@ def main():
                 pass
             sys.exit(1)
         print("Device verified as 8206HR (type 48)", flush=True)
+        sample_rate = pod.prepare_sample_rate()
         if not port_was_open and use_d2xx:
             pod.close_port()
-    except TimeoutError:
-        print("Error: Device did not respond to TYPE command.", file=sys.stderr)
-        if not port_was_open and getattr(pod, "_port", None) is not None:
-            pod.close_port()
-        try:
-            pod.cleanup()
-        except Exception:
-            pass
-        sys.exit(1)
     except Exception as e:
-        print(f"Error: {e}", file=sys.stderr)
+        print(f"Error during 8206HR startup: {e}", file=sys.stderr)
         if not port_was_open and getattr(pod, "_port", None) is not None:
             pod.close_port()
         try:
@@ -192,7 +184,7 @@ def main():
     network = [(pod, [udp_sink])]
     flow = DataFlow(network)
 
-    print(f"Streaming 8206HR to UDP {args.udp_host}:{args.udp_port} (preamp_gain={args.preamp_gain})")
+    print(f"Streaming 8206HR at {sample_rate} sps to UDP {args.udp_host}:{args.udp_port} (preamp_gain={args.preamp_gain})")
     print("Start a listener on that address to verify. Ctrl+C to stop.")
     try:
         if args.duration is not None:

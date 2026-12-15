@@ -7,10 +7,13 @@ from Morelia.exceptions import InvalidChecksumError
 import Morelia.packet.conversion as conv
 
 from functools import partial
+import logging
 import os
 import time
 import toml
 from queue import Empty
+
+_log = logging.getLogger(__name__)
 
 # authorship
 __author__      = "Thresa Kelly"
@@ -418,6 +421,8 @@ class Pod :
         :return: POD packet beginning with STX and ending with ETX. This may \
                 be a control packet, data packet, or an unformatted packet (STX+something+ETX). 
         """
+        _log.debug("Sending %s via %s (timeout %s s)", cmd,
+                   type(self._port).__name__ if self._port is not None else "control queue", timeout_sec)
         #flushes leftover data in case of interrupt
         if self._port is not None:
             self.flush_port()
@@ -431,6 +436,8 @@ class Pod :
             expected_cmd_num = cmd
         
         start = time.time()
+        discarded = 0
+        last_error = None
         #if port exists,
         if self._port is not None:
 
@@ -439,17 +446,21 @@ class Pod :
             while time.time() - start < timeout_sec:
                 try:
                     packet = self.read_pod_packet(validate_checksum, timeout_sec)
-                except TimeoutError:
-                    # read_pod_packet timed out waiting for data; retry until outer timeout
-                    continue
-                except Exception:
-                    # bad checksum, mis-sync, or other read error; discard and retry (e.g. worker first read after open)
+                except Exception as exc:
+                    # Keep retrying until the deadline. Log only the first read
+                    # error and a final summary, even with a noisy connection.
+                    if last_error is None:
+                        _log.debug("%s read failed: %r", cmd, exc)
+                    last_error = exc
+                    discarded += 1
                     continue
 
-                if isinstance(packet, ControlPacket):  # or however your control packets are defined
+                if isinstance(packet, ControlPacket):
+                    _log.debug("%s response command=%s expected=%s after %.3f s, discarded=%d",
+                               cmd, packet.command_number, expected_cmd_num, time.time() - start, discarded)
                     return packet
 
-                continue
+                discarded += 1
 
         #if port does not exist,
         else:
@@ -477,6 +488,8 @@ class Pod :
                     #print if error occurs in data type of data within queue
                     print(f"[!] Got invalid packet of type {type(raw_packet)} and size {len(raw_packet) if isinstance(raw_packet, bytes) else 'N/A'}")
         
+        _log.debug("%s timed out after %.3f s, discarded=%d, last read error=%r",
+                   cmd, time.time() - start, discarded, last_error)
         #raise error on timeout
         raise TimeoutError(f"Did not receive expected control response to command {cmd}")
         
@@ -911,4 +924,3 @@ class Pod :
                     output_dict[logical_key] = prop_value
                 except Exception as e:
                     print(f"[CONFIG] Failed to read {prop_name}: {e}")
- 
