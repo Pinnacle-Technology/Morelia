@@ -2,14 +2,13 @@
 
 import math
 import unittest
-from collections import deque
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 from Morelia.Devices import Pod8206HR, Pod8274D
 from Morelia.Stream.sink.influx_sink import InfluxSink
 from Morelia.Stream.sink.quest_sink import QuestSink
-from Morelia.Stream.sink.plot_sink import PlotDisplay
+from Morelia.Stream.sink.plot_sink import PlotDisplay, _ChannelState
 
 
 class MissingDataSinkTests(unittest.TestCase):
@@ -47,7 +46,10 @@ class MissingDataSinkTests(unittest.TestCase):
         display = PlotDisplay.__new__(PlotDisplay)
         display._glw = object()
         display._order = ["test"]
-        display._channels = {"test": SimpleNamespace(buffers=[deque(enumerate(values))])}
+        state = _ChannelState("test", 1, ("A",), len(values))
+        for index, value in enumerate(values):
+            state.append_rel(index, (value,))
+        display._channels = {"test": state}
         display._curves = [MagicMock()]
         display._plots = [MagicMock()]
         display._y_ranges = [current_range]
@@ -71,7 +73,8 @@ class MissingDataSinkTests(unittest.TestCase):
                 display._curves[0].setData.assert_called_once()
                 display._plots[0].setYRange.assert_not_called()
                 self.assertEqual(display._y_ranges[0], previous)
-                display._channels["test"].buffers[0] = deque([(0, -20), (1, 20)])
+                display._channels["test"].append_rel(3, (-20,))
+                display._channels["test"].append_rel(4, (20,))
                 display._redraw()
                 low, high = display._plots[0].setYRange.call_args.args
                 self.assertTrue(math.isfinite(low) and math.isfinite(high))

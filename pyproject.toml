@@ -20,7 +20,7 @@ dependencies = [
   "Pillow>=10.0.0",
   "psutil",
   "toml",
-  "pypvfs>=0.1.0,<2",
+  "pypvfs>=1.1.0,<2",
   "typing_extensions>=4.0; python_version < '3.11'",
 ]
 

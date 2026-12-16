@@ -15,6 +15,7 @@ After running, open the output .pvfs in Sirenia or run the **pypvfs** test suite
 
 import math
 import sys
+import time
 from pathlib import Path
 
 # Allow running this script from a git clone without an editable install (optional).
@@ -123,6 +124,7 @@ def main():
     print(f"Writing {n_samples} samples ({args.duration} s @ {sample_rate} Hz) to {output_path}")
 
     with PvfsSink(str(output_path), pod) as sink:
+        start_ns = time.time_ns()
         for i in range(n_samples):
             t = i / sample_rate
             # Simple sine waves (e.g. 10 Hz, ±50 uV) so the file has recognizable content
@@ -132,7 +134,7 @@ def main():
             ttl_byte = 0x80 if (i % 100) < 50 else 0  # simple TTL pattern
             raw = make_8206_packet(ch0_uV, ch1_uV, ch2_uV, ttl_byte, i % 256, args.gain)
             packet = DataPacket8206HR(raw, args.gain)
-            sink.flush(i, packet)
+            sink.flush(start_ns + round(t * 1e9), packet)
 
     print(f"Done. PVFS file: {output_path}")
     if output_path.exists():

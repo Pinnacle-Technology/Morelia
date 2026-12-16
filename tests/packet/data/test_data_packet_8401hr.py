@@ -6,6 +6,20 @@ from tests.mocks.packet.data.MockDataPacket8401HR import MockDataPacket8401HR
 
 
 class TestDataPacket8401HR:
+    def test_packed_channel_boundaries_and_inversion(self):
+        modes = (PrimaryChannelMode.EEG_EMG, PrimaryChannelMode.BIOSENSOR) * 2
+        gains = (100, 10, 10, 100)
+        ss = (5, 1, 5, 1)
+        invert = (False, True, True, False)
+        for seed in range(64):
+            frame = MockDataPacket8401HR(seed=seed)
+            packet = DataPacket8401HR(gains, ss, modes, (SecondaryChannelMode.DIGITAL,) * 6,
+                                      frame.to_bytes(), channel_invert=invert)
+            for i in range(4):
+                expected = DataPacket8401HR.get_primary_channel_value(
+                    modes[i], gains[i], ss[i], getattr(frame, f"ch{i}"))
+                assert getattr(packet, f"ch{i}") == (-expected if invert[i] else expected)
+
     def test_properties(self):
         preamp_gain = (10, 10, 10, 10)
         ss_gain = (1, 1, 1, 1)

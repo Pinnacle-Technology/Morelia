@@ -2,8 +2,7 @@
 
 Accepts any number of input streams (one sink per device in the DataFlow).
 Data is sent via a shared multiprocessing.Queue to a PlotDisplay running in the
-main process. Plotting is rate-limited and uses bounded buffers so that up to
-~10,000 samples per second per channel can be handled without overwhelming the UI.
+main process. Plotting is rate-limited and uses bounded buffers.
 
 Multiple sample rates are supported; each channel is displayed with its own
 time base in traditional EEG layout (stacked traces, time on X).
@@ -17,8 +16,7 @@ __copyright__   = 'Copyright (c) 2024, Thresa Kelly'
 __email__       = 'sales@pinnaclet.com'
 
 import multiprocessing as mp
-import math
-from collections import deque
+import numpy as np
 from typing import Any
 
 from Morelia.Stream.sink import SinkInterface
@@ -59,6 +57,7 @@ class PlotSink(SinkInterface):
     :param queue: Shared multiprocessing.Queue used to send data to PlotDisplay.
     :param pod: POD device data is being streamed from.
     :param chunk_samples: Number of samples to buffer before sending (default 50).
+    :param skip_initial_samples: Startup samples to omit from the display (default 10).
     """
 
     def __init__(
@@ -69,30 +68,25 @@ class PlotSink(SinkInterface):
         source_id: str | None = None,
         max_display_rate: int = _DEFAULT_MAX_DISPLAY_RATE,
         channel_names: tuple[str, ...] | None = None,
+        skip_initial_samples: int = _SKIP_INITIAL_SAMPLES,
     ) -> None:
         self._queue = queue
         self._pod = pod
         self._source_id = source_id if source_id is not None else getattr(pod, "device_name", str(id(pod)))
         self._layout = resolve_layout(pod, profile="analog")
 
-        cached_rate = getattr(pod, "_sample_rate", None)
-        if cached_rate is not None:
-            effective_rate = int(cached_rate[0]) if isinstance(cached_rate, tuple) else int(cached_rate)
-        else:
-            effective_rate = 1000
-
-        if chunk_samples == _DEFAULT_CHUNK_SAMPLES:
-            self._chunk_samples = max(_DEFAULT_CHUNK_SAMPLES, effective_rate // 50)
-        else:
-            self._chunk_samples = max(1, chunk_samples)
-
-        self._decimate_step = max(1, effective_rate // max_display_rate)
+        # Chunks contain displayed points. At 2,000 display sps, 50 points
+        # reach the GUI every 25 ms regardless of the acquisition rate.
+        self._chunk_samples = max(1, chunk_samples)
+        self._max_display_rate = max_display_rate
+        self._decimate_step = max(1, int(pod.sample_rate or 1000) // max_display_rate)
         self._decimate_counter = 0
 
         self._channel_names = channel_names if channel_names is not None else self._layout.channel_names
 
         self._buffer: list[tuple[int, tuple[float, ...]]] = []
-        self._skip_remaining = _SKIP_INITIAL_SAMPLES
+        self._skip_initial_samples = max(0, skip_initial_samples)
+        self._skip_remaining = self._skip_initial_samples
 
     @property
     def pod(self) -> AcquisitionDevice:
@@ -127,16 +121,24 @@ class PlotSink(SinkInterface):
         except Exception:
             pass
 
+    def _display_next(self) -> bool:
+        if self._skip_remaining:
+            self._skip_remaining -= 1
+            return False
+        self._decimate_counter += 1
+        if self._decimate_counter < self._decimate_step:
+            return False
+        self._decimate_counter = 0
+        return True
+
     def flush(self, timestamp: int, packet: DataPacket) -> None:
-        # Skip/decimate individual samples (including those inside USB/BT batches).
+        # Avoid decoding single-sample packets the plot won't use. USB/BT
+        # batches still need individual decisions after expansion.
+        if not self._layout.batched and not self._display_next():
+            return
         for ts, values in self._layout.expand(timestamp, packet):
-            if self._skip_remaining:
-                self._skip_remaining -= 1
+            if self._layout.batched and not self._display_next():
                 continue
-            self._decimate_counter += 1
-            if self._decimate_counter < self._decimate_step:
-                continue
-            self._decimate_counter = 0
             self._buffer.append((ts, values))
             if len(self._buffer) >= self._chunk_samples:
                 self._flush_buffer()
@@ -146,7 +148,8 @@ class PlotSink(SinkInterface):
             "queue": self._queue,
             "source_id": self._source_id,
             "chunk_samples": self._chunk_samples,
-            "max_display_rate": _DEFAULT_MAX_DISPLAY_RATE,
+            "skip_initial_samples": self._skip_initial_samples,
+            "max_display_rate": self._max_display_rate,
         }
         if self._channel_names is not None:
             d["channel_names"] = self._channel_names
@@ -158,13 +161,11 @@ class PlotSink(SinkInterface):
 # ---------------------------------------------------------------------------
 
 try:
-    import numpy as np
     import pyqtgraph as pg
     from pyqtgraph.Qt import QtCore, QtWidgets
     _PLOT_AVAILABLE = True
 except ImportError:
     _PLOT_AVAILABLE = False
-    np = None
     pg = None
     QtCore = None
     QtWidgets = None
@@ -173,7 +174,7 @@ except ImportError:
 class _ChannelState:
     """Per-channel ring buffer and metadata for one stream's channels."""
 
-    __slots__ = ("source_id", "sample_rate", "names", "buffers", "maxlen")
+    __slots__ = ("source_id", "sample_rate", "names", "_rows", "_count", "_next", "maxlen")
 
     def __init__(
         self,
@@ -189,28 +190,22 @@ class _ChannelState:
             _MAX_SAMPLES_PER_CHANNEL,
             max(1, int(span_sec * sample_rate)),
         )
-        self.buffers: list[deque[tuple[float, float]]] = [
-            deque(maxlen=self.maxlen) for _ in channel_names
-        ]
-
-    def append(self, timestamp_ns: int, values: tuple[float, ...]) -> None:
-        t_sec = timestamp_ns / 1e9
-        for buf, val in zip(self.buffers, values):
-            buf.append((t_sec, float(val)))
+        # One circular history per source. Index only the rows that will be
+        # drawn, instead of traversing the entire window once per channel.
+        self._rows = np.empty((self.maxlen, 1 + len(channel_names)))
+        self._count = self._next = 0
 
     def append_rel(self, t_rel_sec: float, values: tuple[float, ...]) -> None:
-        """Append one sample per channel with time in seconds since start."""
-        for buf, val in zip(self.buffers, values):
-            buf.append((t_rel_sec, float(val)))
+        self._rows[self._next] = (t_rel_sec, *values)
+        self._next = (self._next + 1) % self.maxlen
+        self._count = min(self.maxlen, self._count + 1)
 
-
-def _downsample(t: list[float], y: list[float], max_pts: int) -> tuple[list[float], list[float]]:
-    if len(t) <= max_pts:
-        return t, y
-    step = len(t) / max_pts
-    idx = [int(i * step) for i in range(max_pts)]
-    idx[-1] = min(idx[-1], len(t) - 1)
-    return [t[i] for i in idx], [y[i] for i in idx]
+    def display_points(self, limit):
+        """Return a snapshot in time order, including the newest point."""
+        indices = np.linspace(0, self._count - 1, min(self._count, limit), dtype=np.intp)
+        indices += self._next - self._count
+        # After wraparound, negative indices select the tail of the history.
+        return self._rows[indices].T
 
 
 class PlotDisplay:
@@ -260,6 +255,7 @@ class PlotDisplay:
         self._timer: QtCore.QTimer | None = None
 
     def _process_queue(self) -> None:
+        changed = False
         while True:
             try:
                 msg = self._queue.get_nowait()
@@ -288,6 +284,7 @@ class PlotDisplay:
                         self._order.append(source_id)
                     self._rebuild_plot()
                 for ts, vals in samples:
+                    changed = True
                     t_sec = ts / 1e9
                     if self._t0_sec is None:
                         self._t0_sec = t_sec
@@ -295,7 +292,8 @@ class PlotDisplay:
                     state.append_rel(t_rel, vals)
             elif kind == _PLOT_UNREGISTER:
                 pass  # optional: remove stream from layout
-        self._redraw()
+        if changed:
+            self._redraw()
 
     def _rebuild_plot(self) -> None:
         if self._glw is None:
@@ -329,27 +327,22 @@ class PlotDisplay:
             state = self._channels.get(source_id)
             if state is None:
                 continue
-            for buf in state.buffers:
+            t_ds, *channels = state.display_points(_DISPLAY_MAX_POINTS)
+            for y_ds in channels:
                 if idx >= len(self._curves):
                     break
-                if not buf:
+                if not len(t_ds):
                     idx += 1
                     continue
-                t = [x[0] for x in buf]
-                y = [x[1] for x in buf]
-                if not t:
-                    idx += 1
-                    continue
-                t_ds, y_ds = _downsample(t, y, _DISPLAY_MAX_POINTS)
                 self._curves[idx].setData(t_ds, y_ds, connect="finite")
                 # Y-axis hysteresis: only update range when data exceeds current bounds
-                finite_y = [value for value in y_ds if math.isfinite(value)]
-                if not finite_y:
+                finite_y = y_ds[np.isfinite(y_ds)]
+                if not finite_y.size:
                     # Still update the curve (clear stale data), but retain the range.
                     idx += 1
                     continue
-                data_min = min(finite_y)
-                data_max = max(finite_y)
+                data_min = float(finite_y.min())
+                data_max = float(finite_y.max())
                 pad = max(_Y_PAD_MIN, (data_max - data_min) * _Y_PAD_FRAC) if data_max > data_min else _Y_PAD_MIN
                 cur_range = self._y_ranges[idx] if idx < len(self._y_ranges) else None
                 if cur_range is None:

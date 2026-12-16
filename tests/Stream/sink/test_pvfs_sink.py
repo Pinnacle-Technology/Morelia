@@ -5,6 +5,7 @@ import pytest
 
 from multiprocessing import Process, Queue
 
+from pvfs_tools.Core.pvfs_binding import HighTime, PvfsFile
 from pvfs_tools.Core.pvfs_data_file import PvfsDataFile
 
 from Morelia.Stream.sink.pvfs_sink import PvfsSink
@@ -49,7 +50,7 @@ def test_pod8274D_stream_pvfs(temp_dir):
 
     # Create mock pod 8274D obj
     pod = MockPod8274D(
-        device_serial_number='MOCK1',
+        transmitter_name='8274-MOCK1',
         sample_rate=SAMPLE_RATE,
     )
 
@@ -182,31 +183,22 @@ def check_pvfs_file(pvfs_path, seconds, sample_rate):
     )
 
 def _count_samples_worker(pvfs_path, queue):
-    pvfs = PvfsDataFile()
-
-    if not pvfs.open(str(pvfs_path)):
-        queue.put(RuntimeError(f"Could not open PVFS file: {pvfs_path}"))
-        return
-
     try:
-        channels = list(pvfs._indexed_data_files.values())
-
-        if not channels:
-            queue.put(ValueError("PVFS contains no indexed data channels."))
-            return
-
-        lengths = []
-
-        for channel in channels:
-            start = channel.get_start_time()
-            end = channel.get_end_time()
-            _, samples = channel.get_data(start, end)
-            lengths.append(len(samples))
-
+        with PvfsDataFile(read_only=True) as pvfs:
+            if not pvfs.open(str(pvfs_path)):
+                raise RuntimeError(f"Could not open {pvfs_path}: {pvfs.last_error}")
+            lengths = []
+            for info in pvfs.get_channels():
+                channel = pvfs.open_channel_by_id(info.id)
+                if not hasattr(channel, "get_data") or getattr(channel, "is_video", False):
+                    continue
+                _, samples = channel.get_data(channel.get_start_time(), channel.get_end_time())
+                lengths.append(len(samples))
+        if not lengths:
+            raise ValueError("PVFS contains no indexed data channels.")
         queue.put(lengths[0])
-
-    finally:
-        pvfs.close()
+    except Exception as exc:
+        queue.put(RuntimeError(f"PVFS readback failed: {exc}"))
 
 
 def count_samples(pvfs_path):
@@ -229,3 +221,34 @@ def count_samples(pvfs_path):
         raise result
 
     return result
+
+
+@pytest.mark.parametrize("with_uuid", [False, True], ids=["without-uuid", "with-uuid"])
+def test_readback_preserves_pvfs_identity_and_samples(tmp_path, with_uuid):
+    path = tmp_path / "recording.pvfs"
+    samples = [1.25, -2.5, 0.0, 3.75]
+    with PvfsDataFile() as writer:
+        assert writer.create(str(path)), writer.last_error
+        identity = writer.file_uuid
+        assert identity is not None
+        channel = writer.create_channel("EEG", data_rate=4)
+        assert channel.append_block(HighTime(1000, 0.0), samples) == 0
+
+    # Only change the temporary fixture's identity field to simulate an
+    # untagged recording. Keep a writer open to catch any writable readback.
+    owner = PvfsFile.open(str(path))
+    try:
+        if not with_uuid:
+            owner.uuid_header(restore=bytes(24))
+            identity = None
+        before = path.read_bytes()
+        assert count_samples(path) == len(samples)
+        with PvfsDataFile(read_only=True) as reader:
+            assert reader.open(str(path)), reader.last_error
+            assert reader.file_uuid == identity
+            channel = reader.open_channel("EEG")
+            _, actual = channel.get_data(channel.get_start_time(), channel.get_end_time())
+            assert list(actual) == samples
+    finally:
+        owner.close()
+    assert path.read_bytes() == before

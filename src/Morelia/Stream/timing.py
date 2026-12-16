@@ -1,4 +1,4 @@
-"""Counter-aware acquisition timing for HR devices and 8274D EEG batches.
+"""Counter-aware acquisition timing for 8206HR, 8401HR/HS and 8274D EEG batches.
 
 Timestamps identify the first sample. Missing positions count toward measured
 rate exactly like real samples. Calendar time is anchored once; subsequent
@@ -6,16 +6,62 @@ elapsed time comes exclusively from a monotonic clock. Transport latency remains
 unknown. Legacy 8206 deliberately uses a separate, assigned-rate path.
 """
 
+from collections import Counter
 import logging
 import math
 import time
 
 import reactivex as rx
 
-from Morelia.Devices import Pod8206HR, Pod8401HR, Pod8274D
+from Morelia.Devices import Pod8206HR, Pod8401HR, Pod8401HS, Pod8274D
 from Morelia.packet.data import DataPacket
 
 _log = logging.getLogger(__name__)
+COUNTER_DEVICES = (Pod8206HR, Pod8401HR, Pod8401HS, Pod8274D)
+_REPORT_INTERVAL_NS = 5_000_000_000
+_STALL_NS = 6_000_000_000
+
+
+class _CounterDiagnostics:
+    """Limit repeated messages independently for each subscription and event type."""
+
+    def __init__(self, device):
+        self.device = device
+        self.counts = Counter()
+        self.next_report = {}
+        self.backfilled = 0
+        self.resyncs = 0
+
+    def report(self, now, kind, level, message, *args):
+        self.counts[kind] += 1
+        if now < self.next_report.get(kind, now):
+            return
+        self.next_report[kind] = now + _REPORT_INTERVAL_NS
+        _log.log(level, "%s " + message, self.device, *args)
+
+    def interruption(self, now, elapsed, limit, previous, current, step, enabled, max_missing):
+        # A unit step across a wrap is still consecutive. Entire lost cycles
+        # remain possible, so keep resynchronizing without inventing samples.
+        if enabled and step == 1 and elapsed < _STALL_NS:
+            kind, level = "buffered", logging.DEBUG
+            message = "likely buffered delay, consecutive counters"
+        elif enabled and 1 < step <= max_missing + 1:
+            kind, level = "loss", logging.WARNING
+            message = "probable packet loss after interruption, exact gap unknown"
+        else:
+            kind, level = "ambiguous", logging.WARNING
+            message = "ambiguous interruption, counter continuity uncertain"
+        self.report(now, kind, level,
+                    message + " (%.2f ms, limit %.2f ms, counter %d -> %d), resynchronizing",
+                    elapsed / 1e6, limit / 1e6, previous, current)
+
+    def summary(self):
+        _log.info("%s counter summary: resyncs=%d, likely buffered delays=%d, "
+                  "probable loss after interruption=%d, ambiguous interruptions=%d, "
+                  "large jumps=%d, recoverable gaps=%d, packets backfilled=%d",
+                  self.device, self.resyncs, self.counts["buffered"], self.counts["loss"],
+                  self.counts["ambiguous"], self.counts["jump"], self.counts["gap"],
+                  self.backfilled, extra={"counter_resyncs": self.resyncs})
 
 
 class MissingDataPacket(DataPacket):
@@ -41,14 +87,14 @@ class MissingDataPacket(DataPacket):
 def timestamp_with_counters(pod):
     """Return an Rx operator with fresh sequence and clock state per subscription.
 
-    Sirenia-compatible limits: 64 missing packets for HR, 20 for 8274D.
+    Sirenia-compatible limits: 64 missing packets for HR/HS, 20 for 8274D.
     Unlike clamping a large 8274 gap to 20 packets, resync it explicitly rather
-    than imply that the unfilled remainder was recovered. HR counters are enabled
+    than imply that the unfilled remainder was recovered. HR/HS counters are enabled
     after 200 transitions with at least 95% unit steps. No retrospective fills
     are made during that probe. Duplicate packets are suppressed when enabled.
     """
-    if not isinstance(pod, (Pod8206HR, Pod8401HR, Pod8274D)):
-        raise ValueError("Counter timing requires an HR or 8274D device")
+    if not isinstance(pod, COUNTER_DEVICES):
+        raise ValueError("Counter timing requires an 8206HR, 8401HR, 8401HS or 8274D device")
     rate = float(pod.sample_rate)
     if not math.isfinite(rate) or rate <= 0:
         raise ValueError("sample_rate must be positive and finite")
@@ -56,11 +102,12 @@ def timestamp_with_counters(pod):
     samples_per_packet = 40 if batched else 1
     modulus = 65536 if batched else 256
     max_missing = 20 if batched else 64
-    probe_required = isinstance(pod, (Pod8206HR, Pod8401HR))
-    device_label = "8206HR" if isinstance(pod, Pod8206HR) else "8401HR" if probe_required else "8274D"
+    probe_required = not batched
+    device_label = next(cls.__name__.removeprefix("Pod") for cls in COUNTER_DEVICES if isinstance(pod, cls))
 
     def operator(source):
         def subscribe(observer, scheduler=None):
+            diagnostics = _CounterDiagnostics(device_label)
             enabled = not probe_required
             probe_total = probe_good = 0
             probe_examples = []
@@ -78,7 +125,9 @@ def timestamp_with_counters(pod):
                 nonlocal epoch_anchor, monotonic_anchor, next_timestamp, period
                 nonlocal window_start, window_samples
                 nonlocal bad_jumps
-                now = time.monotonic_ns()
+                # Windows Python 3.12 monotonic_ns can tick every 15.625 ms,
+                # longer than a full 8-bit counter cycle at 20,000 sps.
+                now = time.perf_counter_ns()
                 counter = packet.packet_counter
                 if probe_required and probe_total < 200 and len(probe_examples) < 8:
                     raw = getattr(packet, "raw_packet", b"")
@@ -93,13 +142,14 @@ def timestamp_with_counters(pod):
                 resync = last_counter is None
                 # After a whole counter cycle of silence, the number of wraps
                 # is unknowable. Also reset after catastrophic transport stalls.
-                silence_limit = min(6.0, modulus * samples_per_packet * period / 1e9)
-                if last_arrival is not None and (now - last_arrival) / 1e9 >= silence_limit:
-                    resync = True
-                    _log.warning("Counter timing resynchronized after an ambiguous interruption")
-                if last_counter is not None and not resync:
+                if last_counter is not None:
                     step = (counter - last_counter) % modulus
-                    if probe_required and probe_total < 200:
+                    silence_limit = min(_STALL_NS, modulus * samples_per_packet * period)
+                    if now - last_arrival >= silence_limit:
+                        resync = True
+                        diagnostics.interruption(now, now - last_arrival, silence_limit,
+                                                 last_counter, counter, step, enabled, max_missing)
+                    elif probe_required and probe_total < 200:
                         probe_total += 1
                         probe_good += step == 1
                         if probe_total == 200:
@@ -123,20 +173,25 @@ def timestamp_with_counters(pod):
                             bad_jumps += 1
                             if probe_required and bad_jumps >= 3:
                                 enabled = False
+                                diagnostics.counts["jump"] += 1
                                 _log.warning("%s counter disabled after repeated implausible jumps; "
                                              "no further NaN insertion, using assigned sample rate. "
                                              "Last counters: %d -> %d; raw frame: %s",
                                              device_label, last_counter, counter,
                                              getattr(packet, "raw_packet", b"").hex())
                             else:
-                                _log.warning("%s counter jump %d exceeds backfill limit %d; resynchronizing",
-                                             device_label, missing, max_missing)
+                                diagnostics.report(now, "jump", logging.WARNING,
+                                                   "counter jump %d exceeds backfill limit %d "
+                                                   "(counter %d -> %d), resynchronizing",
+                                                   missing, max_missing, last_counter, counter)
                             missing = 0
                             resync = True
                         else:
                             bad_jumps = 0
 
                 if resync:
+                    if last_counter is not None:
+                        diagnostics.resyncs += 1
                     period = round(1e9 / rate)
                     arrival_epoch = epoch_anchor + now - monotonic_anchor
                     first = arrival_epoch - (samples_per_packet - 1) * period
@@ -147,6 +202,12 @@ def timestamp_with_counters(pod):
                 else:
                     window_samples += (missing + 1) * samples_per_packet
 
+                if missing:
+                    diagnostics.backfilled += missing
+                    diagnostics.report(now, "gap", logging.WARNING,
+                                       "probable packet loss (counter %d -> %d), "
+                                       "backfilling %d missing packets with NaNs",
+                                       last_counter, counter, missing)
                 for offset in range(missing):
                     gap = MissingDataPacket(samples_per_packet,
                                             (last_counter + offset + 1) % modulus, batched)
@@ -171,7 +232,11 @@ def timestamp_with_counters(pod):
                     period = max(1, round(min(period * 1.02, max(period * 0.98, target))))
                     window_start, window_samples = now, 0
 
-            return source.subscribe(on_next, observer.on_error, observer.on_completed,
+            def on_completed():
+                diagnostics.summary()
+                observer.on_completed()
+
+            return source.subscribe(on_next, observer.on_error, on_completed,
                                     scheduler=scheduler)
         return rx.create(subscribe)
     return operator

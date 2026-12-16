@@ -9,7 +9,7 @@ if __name__ == "__main__":
         # TODO: replace with your serial port (e.g. COM4 or /dev/ttyUSB0)
         port="REPLACE_WITH_PORT",
         # TODO: Replace this with your device's serial number. It is printed on the top of the device.
-        device_serial_number='YOUR_DEVICE_SERIAL_NUMBER',
+        transmitter_name='YOUR_DEVICE_SERIAL_NUMBER',
         sample_rate=1024
         )
 

@@ -471,6 +471,39 @@ class D2XXPortIO:
         except Exception:
             return None
 
+    def read_available(self, max_bytes: int, timeout_sec: float = 5) -> bytes:
+        """Wait for the first byte only, then take up to max_bytes of queued data.
+
+        FT_Read can block until the entire requested size arrives. A partial
+        stream frame or short control reply must not wait for a full buffer.
+        """
+        if max_bytes <= 0 or self.is_serial_closed():
+            return b""
+        if self._use_ftd2xx:
+            available = self._ftd2xx_handle.getQueueStatus()
+            self.rx_queue_bytes = available
+            if available:
+                return self.read(min(max_bytes, available), timeout_sec) or b""
+            first = self.read(1, timeout_sec)
+            if not first or max_bytes == 1:
+                return first or b""
+            available = self._ftd2xx_handle.getQueueStatus()
+            self.rx_queue_bytes = available
+            if available:
+                return first + (self.read(min(max_bytes - 1, available), timeout_sec) or b"")
+            return first
+
+        # pylibftdi uses nonblocking reads. Do not loop to fill max_bytes.
+        deadline = time.perf_counter() + timeout_sec
+        while True:
+            chunk = self._device.read(max_bytes)
+            if chunk:
+                return chunk
+            remaining = deadline - time.perf_counter()
+            if remaining <= 0:
+                return b""
+            time.sleep(min(0.001, remaining))
+
     def read_line(self) -> bytes | None:
         """Read until a newline character is encountered.
 

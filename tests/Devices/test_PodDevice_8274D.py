@@ -20,7 +20,7 @@ import pytest
 from Morelia.packet.data import DataPacket8274D
 from tests.mocks.device.pod_8274D.MockPodDevice_8274D import MockPod8274D
 
-DEVICE_SERIAL_NUMBER = "MOCK1"
+transmitter_name = "8274-MOCK1"
 
 @pytest.fixture(scope='function')
 def pod():
@@ -29,7 +29,7 @@ def pod():
     modify connection state.
     """
     pod = MockPod8274D(
-        device_serial_number=DEVICE_SERIAL_NUMBER,
+        transmitter_name=transmitter_name,
         sample_rate=1024,
         )
 
@@ -39,7 +39,7 @@ def test_connect_to_existing_device():
     pod = MockPod8274D()
     
     pod.connect_to_device(
-        device_serial_number=DEVICE_SERIAL_NUMBER
+        transmitter_name=transmitter_name
         )
 
     # Connected
@@ -55,7 +55,7 @@ def test_connect_to_existing_device():
 
 def test_connect_to_device_on_init_success():
     pod = MockPod8274D(
-        device_serial_number=DEVICE_SERIAL_NUMBER,
+        transmitter_name=transmitter_name,
         sample_rate=1024,
         )
 
@@ -77,7 +77,7 @@ def test_connect_to_device_on_init_success():
 def test_connect_to_device_on_init_fail():
     with pytest.raises(TimeoutError):
         pod = MockPod8274D(
-            device_serial_number='MOCK4',
+            transmitter_name='8274-MOCK4',
             sample_rate=1024,
             scan_timeout_sec=0.1,
             )
@@ -98,26 +98,26 @@ def test_set_sample_rate_fail_invalid_sample_rate(pod):
 
 def test_get_sample_rate_without_initializing():
     pod = MockPod8274D(
-        device_serial_number=DEVICE_SERIAL_NUMBER,
+        transmitter_name=transmitter_name,
         )
     
     assert pod.sample_rate == pod._device_default_sample_rate
 
-def test_connect_by_invalid_device_serial_number_fail():
+def test_connect_by_invalid_transmitter_name_fail():
     with pytest.raises(TypeError):
         pod = MockPod8274D(
-            device_serial_number=12345,
+            transmitter_name=12345,
             )
 
 def test_get_name_success(pod):
     r = pod.write_read("GET NAME")
 
-    assert r == f'8274-{DEVICE_SERIAL_NUMBER}'
+    assert r == transmitter_name
 
 
 def test_read_pod_packet_streaming_returns_data_packet():
     pod = MockPod8274D(
-        device_serial_number=DEVICE_SERIAL_NUMBER,
+        transmitter_name=transmitter_name,
         sample_rate=1024,
     )
 

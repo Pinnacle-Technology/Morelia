@@ -40,15 +40,15 @@ class MockPod8274D(Pod8274D):
         port (optional): Ignored for mock device
         baudrate (int): Baud rate for serial communication. Default: 921600
         device_name (str, optional): User-defined device name
-        device_serial_number (str, optional): Serial number of the device
+        transmitter_name (str, optional): Serial number of the device
         scan_timeout_sec (int/float): Timeout for Bluetooth scanning. Default: 15
         sample_rate (int, optional): Sampling rate in Hz (256, 512, or 1024)
     """
     
     # port must be in here for when the obj is recreated from get_dict during sink use
-    def __init__(self, port=None, baudrate:int=921600, device_name: str | None = None, device_serial_number: str | None = None, scan_timeout_sec: int|float = 15, sample_rate: int | None = None):
+    def __init__(self, port=None, baudrate:int=921600, device_name: str | None = None, transmitter_name: str | None = None, scan_timeout_sec: int|float = 15, sample_rate: int | None = None):
         self._baudrate = baudrate
-        self._device_serial_number = device_serial_number
+        self._transmitter_name = transmitter_name
         self._scan_timeout_sec = scan_timeout_sec
 
         self.model_number = '8274-SL'
