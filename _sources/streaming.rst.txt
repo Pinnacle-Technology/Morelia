@@ -7,15 +7,27 @@ Streaming From Data Acquisition Systems 🤠
 .. contents:: 
 
 Acquisition timing and missing samples
-=====================================
+======================================
 
-For 8206-HR, 8401HR and 8274D, Morelia decodes packet sequence counters and
+See :doc:`8401hr_hardware` for a ten-minute recording with live plotting,
+including the counter summary and checks on the closed PVFS file.
+
+For 8206-HR, 8401HR, 8401HS and 8274D, Morelia decodes packet sequence counters and
 inserts synthetic NaN samples before the next real packet when a recoverable
 gap is detected. All channels in the lost packet are unknown, including
-EXT and TTL channels. A missing HR packet represents one sample per channel;
-a missing 8274D EEG packet represents 40 samples per channel.
+EXT and TTL channels. A missing HR or HS packet represents one sample per channel.
+A missing standard three-channel 8274D EEG packet represents 40 samples
+per channel.
 
-* 8206-HR and 8401HR first probe 200 counter transitions and require at least
+.. warning::
+
+   For HR/M2 transmitters connected through an 8274D, timing assumes 40
+   samples per channel even when a four-channel packet contains 30. This
+   can distort timestamps. A recoverable gap can also interrupt streaming
+   because the HR/M2 layout expects a channel list that the synthetic
+   packet lacks.
+
+* 8206-HR, 8401HR and 8401HS first probe 200 counter transitions and require at least
   95 percent to advance by one. They then use their 8-bit counters with at most
   64 missing packets backfilled. The probe does not retrospectively fill gaps.
   If it fails, streaming preserves received samples at the assigned rate, with
@@ -29,7 +41,19 @@ Counter wraparound is supported. Confirmed duplicate packets are suppressed.
 Larger jumps, backward jumps and long interruptions cause a logged timing
 resynchronization rather than speculative NaN insertion. A short counter cannot
 uniquely distinguish every reset or multiple wrap. State starts fresh for each
-streaming subscription.
+streaming subscription. Counter timing uses the high-resolution monotonic
+``time.perf_counter_ns()`` clock. At 20,000 sps the 8401HR counter wraps every
+12.8 ms. A processing pause this long can trigger a resynchronization even if
+the driver buffered every packet.
+
+For a verified counter, a consecutive step after a pause shorter than six
+seconds is logged at debug level as a likely buffered delay. This includes
+wraparound from 255 to 0. A counter gap still raises a warning. If the pause
+could cover a whole counter cycle, the exact loss is unknown and no samples
+are inserted. Unverified counters, stalled counters and pauses of six seconds
+or more retain warnings. Repeated messages are limited to one per category
+per stream every five seconds. An info-level summary at the end of the stream
+counts events even when their individual messages were suppressed.
 
 Source timestamps are integer Unix-epoch nanoseconds identifying the first
 sample in a packet. The first packet anchors calendar time; subsequent elapsed
@@ -52,6 +76,20 @@ still use their configured sample frequency: inserted positions preserve small
 recovered gaps, but they do not reproduce source clock corrections or large
 resynchronization discontinuities.
 
+PvfsSink sets the experiment and channel start times from the first sample it
+receives. For averaged output this is the timestamp of the first completed
+average. The file creation time is used only when the recording is empty.
+When calling ``flush()`` directly, supply a Unix timestamp in nanoseconds.
+
+With ``use_writer_process=True``, PvfsSink transfers up to 256 samples per
+channel in each message. The writer combines these into one-second blocks.
+The queue holds up to 1,024 batches. If it fills, recording fails explicitly.
+On shutdown the producer sends any remaining samples followed by the expected
+count. The writer checks the count, flushes the final block and closes the file
+before reporting success. ``DataFlow.collect_for_seconds()`` raises on worker
+failure. For nonblocking collection, check ``DataFlow.worker_exitcodes`` after
+``stop_collection()``.
+
 Read timeouts use a short polling interval for stop responsiveness. During an
 established stream, a waiting-for-data warning is emitted only after two seconds
 without a complete data packet, once per sustained stall. A counter-detected
@@ -72,7 +110,7 @@ graph (in Morelia) consists of three parts:
 Let's expand on each of those concepts.
 
 A **data source** (or more simply *source*) is anything that supplies :doc:`POD data packets </Morelia.packet.data>`. For almost all use-cases, this will be a
-data acquisition device such as an 8206HR, 8401HR, or 8274D.
+data acquisition device such as an 8206HR, 8401HR, 8401HS or 8274D.
 
 A **data sink** (oftentimes just called a *sink*), is a place to you want to send data. Some examples of this are EDF files, PVFS files, or even
 a time-series database like InfluxDB.
@@ -121,16 +159,12 @@ any devices you want in the API. As an example, let's connect to three 8206HR de
    pod_3 = Pod8206HR('/dev/ttyUSB2', 10)
 
 
-At this point, we may want to set a sample rate other than the default.
-The sample rate of a device is acessible via to the ``sample_rate``
-attribute. Just like any attribute in Python, this can be 
-used to view the currenly set sample rate (in Hz) as well as change it.
-It is worth noting, you will not be allowed to set a sample rate higher
-than the maximum allowable for the device. The maximum allowable
-sample rate is available via the ``max_sample_rate`` attribute.
-
-As a quick example, if we wanted to set the sample rate of ``pod_2``
-to be 1300 Hz, we coud insert the following code:
+On an 8206HR, call ``prepare_sample_rate(1000)`` before creating sinks to
+request 1,000 sps and verify the rate with ``GET SAMPLE RATE``. A mismatch
+produces a warning and the reported rate is used for timing and recording.
+An invalid reply or timeout stops setup. Call ``prepare_sample_rate()``
+without an argument to verify the existing rate. The ``max_sample_rate``
+property gives the upper limit.
 
 .. code-block:: python
     
@@ -142,8 +176,8 @@ to be 1300 Hz, we coud insert the following code:
    pod_2 = Pod8206HR('/dev/ttyUSB1', 10)
    pod_3 = Pod8206HR('/dev/ttyUSB2', 10)
 
-   # Change the sample rate of pod_2 to be 1300 Hz.
-   pod_2.sample_rate = 1300
+   actual_rate = pod_2.prepare_sample_rate(1000)
+   print(f"Recording pod_2 at {actual_rate} sps")
 
 However, if we tried to set the sample rate of ``pod_2`` to be 5000 Hz
 (2000 Hz is the maximum allowable sample rate for an 8206HR),
@@ -160,9 +194,11 @@ CSV File    ``CSVSink``
 EDF File    ``EDFSink``
 InfluxDB    ``InfluxSink``
 QuestDB     ``QuestSink``
+PVFS File   ``PvfsSink``
+Live plot   ``PlotSink``
 =========== ======
 
-With plans for PVFS files in the near future. Depending on the sink, different parameters
+Depending on the sink, different parameters
 are passed in the constructors of those objects. For specific and extensive documentation, 
 on the specific parameters of each sink, please see the documentation of :doc:`Morelia.Stream.sink </Morelia.Stream.sink>`
 , we will not cover it here for the sake of brevity.
@@ -180,8 +216,7 @@ Continuing along with our example, let us build our sinks.
    pod_2 = Pod8206HR('/dev/ttyUSB1', 10)
    pod_3 = Pod8206HR('/dev/ttyUSB2', 10)
     
-   # Change the sample rate of pod_2 to be 1300 Hz.
-   pod_2.sample_rate = 1300
+   pod_2.prepare_sample_rate(1000)
 
    # Create EDF sinks.
    edf_dump_1 = EDFSink('dump_1.edf', pod_1)
@@ -210,8 +245,7 @@ sentence, let's see what it looks like in our example.
    pod_2 = Pod8206HR('/dev/ttyUSB1', 10)
    pod_3 = Pod8206HR('/dev/ttyUSB2', 10)
     
-   # Change the sample rate of pod_2 to be 1300 Hz.
-   pod_2.sample_rate = 1300
+   pod_2.prepare_sample_rate(1000)
 
    # Create EDF sinks.
    edf_dump_1 = EDFSink('dump_1.edf', pod_1)

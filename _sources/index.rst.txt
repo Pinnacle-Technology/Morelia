@@ -10,6 +10,7 @@ Welcome to Morelia's documentation!
 
    getting_started
    streaming
+   8401hr_hardware
    terraform
    docker_influx_grafana
    sleep_dep

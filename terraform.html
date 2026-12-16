@@ -22,7 +22,7 @@
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
     <link rel="next" title="Specifics with Docker, Influx, and Grafana 📈" href="docker_influx_grafana.html" />
-    <link rel="prev" title="Streaming From Data Acquisition Systems 🤠" href="streaming.html" /> 
+    <link rel="prev" title="8401HR hardware test at 20,000 sps" href="8401hr_hardware.html" /> 
 </head>
 
 <body class="wy-body-for-nav"> 
@@ -48,6 +48,7 @@
               <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="getting_started.html">The Hitchhiker’s Guide to Morelia 🐍</a></li>
 <li class="toctree-l1"><a class="reference internal" href="streaming.html">Streaming From Data Acquisition Systems 🤠</a></li>
+<li class="toctree-l1"><a class="reference internal" href="8401hr_hardware.html">8401HR hardware test at 20,000 sps</a></li>
 <li class="toctree-l1 current"><a class="current reference internal" href="#">Visualizing Data During Streams 😎</a><ul>
 <li class="toctree-l2"><a class="reference internal" href="#the-terraform-automation">The Terraform Automation 🗻</a><ul>
 <li class="toctree-l3"><a class="reference internal" href="#bash-shell-script">Bash Shell Script 📜</a></li>
@@ -151,8 +152,7 @@
 <span class="c1"># Connect to an 8206HR devices on on /dev/ttyUSB0-2 and set the preamplifer gain to 10.</span>
 <span class="n">pod_1</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB0'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 
-<span class="c1"># Change the sample rate of pod_2 to be 1300 Hz.</span>
-<span class="n">pod_1</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="mi">1300</span>
+<span class="n">pod_1</span><span class="o">.</span><span class="n">prepare_sample_rate</span><span class="p">(</span><span class="mi">1000</span><span class="p">)</span>
 
 <span class="c1"># Create InfluxDB Sinks.</span>
 <span class="n">influx_sink_1</span> <span class="o">=</span> <span class="n">InfluxSink</span><span class="p">(</span><span class="n">pod_1</span><span class="p">)</span>
@@ -180,7 +180,7 @@
            </div>
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
-        <a href="streaming.html" class="btn btn-neutral float-left" title="Streaming From Data Acquisition Systems 🤠" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="8401hr_hardware.html" class="btn btn-neutral float-left" title="8401HR hardware test at 20,000 sps" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
         <a href="docker_influx_grafana.html" class="btn btn-neutral float-right" title="Specifics with Docker, Influx, and Grafana 📈" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 

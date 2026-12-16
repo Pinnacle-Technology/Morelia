@@ -1,0 +1,229 @@
+
+
+<!DOCTYPE html>
+<html class="writer-html5" lang="en" data-content_root="./">
+<head>
+  <meta charset="utf-8" /><meta name="viewport" content="width=device-width, initial-scale=1" />
+
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>8401HR hardware test at 20,000 sps &mdash; Morelia v1.6.1 documentation</title>
+      <link rel="stylesheet" type="text/css" href="_static/pygments.css?v=b86133f3" />
+      <link rel="stylesheet" type="text/css" href="_static/css/theme.css?v=9edc463e" />
+      <link rel="stylesheet" type="text/css" href="_static/sphinx_autodoc_typehints.css?v=057ac668" />
+      <link rel="stylesheet" type="text/css" href="_static/style.css?v=908fd7fe" />
+
+  
+      <script src="_static/jquery.js?v=5d32c60e"></script>
+      <script src="_static/_sphinx_javascript_frameworks_compat.js?v=2cd50e6c"></script>
+      <script src="_static/documentation_options.js?v=2d14e799"></script>
+      <script src="_static/doctools.js?v=fd6eb6e6"></script>
+      <script src="_static/sphinx_highlight.js?v=6ffebe34"></script>
+    <script src="_static/js/theme.js"></script>
+    <link rel="index" title="Index" href="genindex.html" />
+    <link rel="search" title="Search" href="search.html" />
+    <link rel="next" title="Visualizing Data During Streams 😎" href="terraform.html" />
+    <link rel="prev" title="Streaming From Data Acquisition Systems 🤠" href="streaming.html" /> 
+</head>
+
+<body class="wy-body-for-nav"> 
+  <div class="wy-grid-for-nav">
+    <nav data-toggle="wy-nav-shift" class="wy-nav-side">
+      <div class="wy-side-scroll">
+        <div class="wy-side-nav-search" >
+
+          
+          
+          <a href="index.html" class="icon icon-home">
+            Morelia
+              <img src="_static/logo.png" class="logo" alt="Logo"/>
+          </a>
+<div role="search">
+  <form id="rtd-search-form" class="wy-form" action="search.html" method="get">
+    <input type="text" name="q" placeholder="Search docs" aria-label="Search docs" />
+    <input type="hidden" name="check_keywords" value="yes" />
+    <input type="hidden" name="area" value="default" />
+  </form>
+</div>
+        </div><div class="wy-menu wy-menu-vertical" data-spy="affix" role="navigation" aria-label="Navigation menu">
+              <ul class="current">
+<li class="toctree-l1"><a class="reference internal" href="getting_started.html">The Hitchhiker’s Guide to Morelia 🐍</a></li>
+<li class="toctree-l1"><a class="reference internal" href="streaming.html">Streaming From Data Acquisition Systems 🤠</a></li>
+<li class="toctree-l1 current"><a class="current reference internal" href="#">8401HR hardware test at 20,000 sps</a><ul>
+<li class="toctree-l2"><a class="reference internal" href="#recording-comparison">Recording comparison</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#ten-minute-run">Ten-minute run</a></li>
+<li class="toctree-l2"><a class="reference internal" href="#repeating-the-test">Repeating the test</a></li>
+</ul>
+</li>
+<li class="toctree-l1"><a class="reference internal" href="terraform.html">Visualizing Data During Streams 😎</a></li>
+<li class="toctree-l1"><a class="reference internal" href="docker_influx_grafana.html">Specifics with Docker, Influx, and Grafana 📈</a></li>
+<li class="toctree-l1"><a class="reference internal" href="sleep_dep.html">Controlling Sleep Deprivation Systems 😴</a></li>
+<li class="toctree-l1"><a class="reference internal" href="stimulus.html">Wielding Stimulus Controllers 🤺</a></li>
+<li class="toctree-l1"><a class="reference internal" href="low_level.html">Low-Level Interaction with POD Systems 📊</a></li>
+<li class="toctree-l1"><a class="reference internal" href="sample_scripts.html">Sample Scripts For Streaming 🧠</a></li>
+<li class="toctree-l1"><a class="reference internal" href="command_ref.html">POD Device Command Reference 📚</a></li>
+<li class="toctree-l1"><a class="reference internal" href="develop.html">Contributing to Morelia 👷‍♀️</a></li>
+<li class="toctree-l1"><a class="reference internal" href="modules.html">Morelia</a></li>
+</ul>
+
+        </div>
+      </div>
+    </nav>
+
+    <section data-toggle="wy-nav-shift" class="wy-nav-content-wrap"><nav class="wy-nav-top" aria-label="Mobile navigation menu" >
+          <i data-toggle="wy-nav-top" class="fa fa-bars"></i>
+          <a href="index.html">Morelia</a>
+      </nav>
+
+      <div class="wy-nav-content">
+        <div class="rst-content">
+          <div role="navigation" aria-label="Page navigation">
+  <ul class="wy-breadcrumbs">
+      <li><a href="index.html" class="icon icon-home" aria-label="Home"></a></li>
+      <li class="breadcrumb-item active">8401HR hardware test at 20,000 sps</li>
+      <li class="wy-breadcrumbs-aside">
+            <a href="_sources/8401hr_hardware.rst.txt" rel="nofollow"> View page source</a>
+      </li>
+  </ul>
+  <hr/>
+</div>
+          <div role="main" class="document" itemscope="itemscope" itemtype="http://schema.org/Article">
+           <div itemprop="articleBody">
+             
+  <section id="hr-hardware-test-at-20-000-sps">
+<h1>8401HR hardware test at 20,000 sps<a class="headerlink" href="#hr-hardware-test-at-20-000-sps" title="Link to this heading"></a></h1>
+<p>On December 15, 2026, an 8401HR plotted live and recorded <strong>11,997,101 samples
+per channel in 600 seconds</strong> over D2XX on Windows. Acquisition, the PVFS
+writer and an independent read of the closed file agreed on the count.
+The measured average was <strong>19,995.2 samples per second (sps) per channel</strong>.</p>
+<section id="recording-comparison">
+<h2>Recording comparison<a class="headerlink" href="#recording-comparison" title="Link to this heading"></a></h2>
+<p>Each row comes from a hardware recording. The rate column is the configured
+PVFS rate. The last column divides the on-disk sample count by the requested
+run duration. Each 8401HR data packet carries one sample for each channel.</p>
+<table class="docutils align-default">
+<thead>
+<tr class="row-odd"><th class="head"><p>Recording</p></th>
+<th class="head"><p>Rate (sps)</p></th>
+<th class="head"><p>Run (s)</p></th>
+<th class="head"><p>Samples per channel</p></th>
+<th class="head"><p>Average (sps)</p></th>
+</tr>
+</thead>
+<tbody>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">Debug10000.pvfs</span></code></p></td>
+<td><p>10,000</p></td>
+<td><p>60</p></td>
+<td><p>599,807</p></td>
+<td><p>9,996.8</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">Debug20000.pvfs</span></code></p></td>
+<td><p>20,000</p></td>
+<td><p>60</p></td>
+<td><p>798,843</p></td>
+<td><p>13,314.1</p></td>
+</tr>
+<tr class="row-even"><td><p><code class="docutils literal notranslate"><span class="pre">Debug20000_v2.pvfs</span></code></p></td>
+<td><p>20,000</p></td>
+<td><p>60</p></td>
+<td><p>1,199,616</p></td>
+<td><p>19,993.6</p></td>
+</tr>
+<tr class="row-odd"><td><p><code class="docutils literal notranslate"><span class="pre">Debug20000_10min.pvfs</span></code></p></td>
+<td><p>20,000</p></td>
+<td><p>600</p></td>
+<td><p>11,997,101</p></td>
+<td><p>19,995.2</p></td>
+</tr>
+</tbody>
+</table>
+<p>The first two recordings used the earlier acquisition path. The original
+20,000 sps file contained only 39.94 seconds of samples at its declared rate.
+The last two runs used buffered USB reads, faster packet decoding, less work
+per plotted sample and batched transfers to a separate PVFS writer. Several
+changes landed together, so the measurements cannot isolate the contribution
+of any one optimization or establish a maximum device rate.</p>
+</section>
+<section id="ten-minute-run">
+<h2>Ten-minute run<a class="headerlink" href="#ten-minute-run" title="Link to this heading"></a></h2>
+<ul class="simple">
+<li><p><strong>Acquisition.</strong> The worker read 371,912,704 bytes in 93,695 reads.
+It reported zero timeouts, read errors and discarded bytes. The last
+receive queue snapshot contained 3,967 bytes.</p></li>
+<li><p><strong>Timing.</strong> All 50 resynchronizations were classified as likely buffered
+delays. The counter summary reported zero probable losses, ambiguous
+interruptions, large jumps, recoverable gaps or backfilled packets.</p></li>
+<li><p><strong>Writer.</strong> The queue peaked at 320 of 1,024 batches and returned to one
+pending batch at the final report. Each batch held up to 256 samples per
+channel. The writer confirmed the full count after close in 0.842 seconds.
+The queue drained during the run, with no evidence of sustained writer
+backlog.</p></li>
+<li><p><strong>File.</strong> The 193,264,100-byte recording contains Bio, EEG1, EMG and EEG2
+at 20,000 sps. Read-only inspection found 600 data blocks per channel.
+All 2,400 payload CRC32 checks passed, block timestamps matched their
+index entries, and all 47,988,404 values were finite.</p></li>
+</ul>
+<p>At exactly 20,000 sps, 600 seconds would yield 12,000,000 samples per channel.
+The difference of 2,899 samples (0.0242 percent) corresponds to 144.95 ms.
+The file stores 599.85505 seconds of samples at the configured rate. Its
+first and last sample timestamps are 599.85500 seconds apart because the
+interval between them spans one fewer sample period.</p>
+<p>The logs show <strong>no detected packet loss</strong>. The 8-bit counter wraps every
+12.8 ms at this rate. A consecutive counter after a pause is consistent
+with buffered data, but a whole missing counter cycle can look identical.
+The count alone cannot distinguish clock differences, acquisition boundaries
+or undetected loss. PVFS timestamps follow the configured rate and cannot
+serve as an independent clock reference.</p>
+</section>
+<section id="repeating-the-test">
+<h2>Repeating the test<a class="headerlink" href="#repeating-the-test" title="Link to this heading"></a></h2>
+<p>Use the plot and D2XX dependencies and pypvfs 1.1.0 to match this setup.
+From the repository root, choose a new output filename and leave the plot
+open for the full run.</p>
+<div class="highlight-powershell notranslate"><div class="highlight"><pre><span></span><span class="n">python</span> <span class="n">examples</span><span class="p">/</span><span class="n">device_examples</span><span class="p">/</span><span class="n">8401HR_scripts</span><span class="p">/</span><span class="n">8401_plot_and_save_stream</span><span class="p">.</span><span class="n">py</span> <span class="p">-</span><span class="n">-sample-rate</span> <span class="n">20000</span> <span class="p">-</span><span class="n">-duration</span> <span class="n">600</span> <span class="p">-</span><span class="n">-output</span> <span class="n">HR20k-repeat</span><span class="p">.</span><span class="n">pvfs</span> <span class="p">-</span><span class="n">-debug</span>
+</pre></div>
+</div>
+<p>Check the reported system rate before streaming. At 20,000 sps the plot
+receives a reduced display stream of 2,000 points per second per channel.
+The file receives the full stream. The test did not measure GUI refresh
+latency. Below 2,000 sps the 8401 examples instead average groups of
+system samples for both outputs.</p>
+<p>Compare the final acquisition count, counter summary, writer confirmation
+and reopened channel counts. For this one-sample-per-packet run with no
+backfill or averaging, all counts should agree. Inspect the queue over time
+and keep the summary along with the recording. See <a class="reference internal" href="streaming.html"><span class="doc">Streaming From Data Acquisition Systems 🤠</span></a> for
+counter recovery and timing details.</p>
+</section>
+</section>
+
+
+           </div>
+          </div>
+          <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
+        <a href="streaming.html" class="btn btn-neutral float-left" title="Streaming From Data Acquisition Systems 🤠" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
+        <a href="terraform.html" class="btn btn-neutral float-right" title="Visualizing Data During Streams 😎" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+    </div>
+
+  <hr/>
+
+  <div role="contentinfo">
+    <p>&#169; Copyright 2024, Pinnacle Technology.</p>
+  </div>
+
+  Built with <a href="https://www.sphinx-doc.org/">Sphinx</a> using a
+    <a href="https://github.com/readthedocs/sphinx_rtd_theme">theme</a>
+    provided by <a href="https://readthedocs.org">Read the Docs</a>.
+   
+
+</footer>
+        </div>
+      </div>
+    </section>
+  </div>
+  <script>
+      jQuery(function () {
+          SphinxRtdTheme.Navigation.enable(true);
+      });
+  </script> 
+
+</body>
+</html>

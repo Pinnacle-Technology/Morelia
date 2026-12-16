@@ -21,7 +21,7 @@
     <script src="_static/js/theme.js"></script>
     <link rel="index" title="Index" href="genindex.html" />
     <link rel="search" title="Search" href="search.html" />
-    <link rel="next" title="Visualizing Data During Streams 😎" href="terraform.html" />
+    <link rel="next" title="8401HR hardware test at 20,000 sps" href="8401hr_hardware.html" />
     <link rel="prev" title="The Hitchhiker’s Guide to Morelia 🐍" href="getting_started.html" /> 
 </head>
 
@@ -61,6 +61,7 @@
 </li>
 </ul>
 </li>
+<li class="toctree-l1"><a class="reference internal" href="8401hr_hardware.html">8401HR hardware test at 20,000 sps</a></li>
 <li class="toctree-l1"><a class="reference internal" href="terraform.html">Visualizing Data During Streams 😎</a></li>
 <li class="toctree-l1"><a class="reference internal" href="docker_influx_grafana.html">Specifics with Docker, Influx, and Grafana 📈</a></li>
 <li class="toctree-l1"><a class="reference internal" href="sleep_dep.html">Controlling Sleep Deprivation Systems 😴</a></li>
@@ -122,13 +123,24 @@
 </nav>
 <section id="acquisition-timing-and-missing-samples">
 <h2><a class="toc-backref" href="#id2" role="doc-backlink">Acquisition timing and missing samples</a><a class="headerlink" href="#acquisition-timing-and-missing-samples" title="Link to this heading"></a></h2>
-<p>For 8206-HR, 8401HR and 8274D, Morelia decodes packet sequence counters and
+<p>See <a class="reference internal" href="8401hr_hardware.html"><span class="doc">8401HR hardware test at 20,000 sps</span></a> for a ten-minute recording with live plotting,
+including the counter summary and checks on the closed PVFS file.</p>
+<p>For 8206-HR, 8401HR, 8401HS and 8274D, Morelia decodes packet sequence counters and
 inserts synthetic NaN samples before the next real packet when a recoverable
 gap is detected. All channels in the lost packet are unknown, including
-EXT and TTL channels. A missing HR packet represents one sample per channel;
-a missing 8274D EEG packet represents 40 samples per channel.</p>
+EXT and TTL channels. A missing HR or HS packet represents one sample per channel.
+A missing standard three-channel 8274D EEG packet represents 40 samples
+per channel.</p>
+<div class="admonition warning">
+<p class="admonition-title">Warning</p>
+<p>For HR/M2 transmitters connected through an 8274D, timing assumes 40
+samples per channel even when a four-channel packet contains 30. This
+can distort timestamps. A recoverable gap can also interrupt streaming
+because the HR/M2 layout expects a channel list that the synthetic
+packet lacks.</p>
+</div>
 <ul class="simple">
-<li><p>8206-HR and 8401HR first probe 200 counter transitions and require at least
+<li><p>8206-HR, 8401HR and 8401HS first probe 200 counter transitions and require at least
 95 percent to advance by one. They then use their 8-bit counters with at most
 64 missing packets backfilled. The probe does not retrospectively fill gaps.
 If it fails, streaming preserves received samples at the assigned rate, with
@@ -142,7 +154,18 @@ for the rest of that subscription as well.</p></li>
 Larger jumps, backward jumps and long interruptions cause a logged timing
 resynchronization rather than speculative NaN insertion. A short counter cannot
 uniquely distinguish every reset or multiple wrap. State starts fresh for each
-streaming subscription.</p>
+streaming subscription. Counter timing uses the high-resolution monotonic
+<code class="docutils literal notranslate"><span class="pre">time.perf_counter_ns()</span></code> clock. At 20,000 sps the 8401HR counter wraps every
+12.8 ms. A processing pause this long can trigger a resynchronization even if
+the driver buffered every packet.</p>
+<p>For a verified counter, a consecutive step after a pause shorter than six
+seconds is logged at debug level as a likely buffered delay. This includes
+wraparound from 255 to 0. A counter gap still raises a warning. If the pause
+could cover a whole counter cycle, the exact loss is unknown and no samples
+are inserted. Unverified counters, stalled counters and pauses of six seconds
+or more retain warnings. Repeated messages are limited to one per category
+per stream every five seconds. An info-level summary at the end of the stream
+counts events even when their individual messages were suppressed.</p>
 <p>Source timestamps are integer Unix-epoch nanoseconds identifying the first
 sample in a packet. The first packet anchors calendar time; subsequent elapsed
 time uses a monotonic clock. For batches, the anchor subtracts the duration of
@@ -161,6 +184,18 @@ numeric field and write <code class="docutils literal notranslate"><span class="
 still use their configured sample frequency: inserted positions preserve small
 recovered gaps, but they do not reproduce source clock corrections or large
 resynchronization discontinuities.</p>
+<p>PvfsSink sets the experiment and channel start times from the first sample it
+receives. For averaged output this is the timestamp of the first completed
+average. The file creation time is used only when the recording is empty.
+When calling <code class="docutils literal notranslate"><span class="pre">flush()</span></code> directly, supply a Unix timestamp in nanoseconds.</p>
+<p>With <code class="docutils literal notranslate"><span class="pre">use_writer_process=True</span></code>, PvfsSink transfers up to 256 samples per
+channel in each message. The writer combines these into one-second blocks.
+The queue holds up to 1,024 batches. If it fills, recording fails explicitly.
+On shutdown the producer sends any remaining samples followed by the expected
+count. The writer checks the count, flushes the final block and closes the file
+before reporting success. <code class="docutils literal notranslate"><span class="pre">DataFlow.collect_for_seconds()</span></code> raises on worker
+failure. For nonblocking collection, check <code class="docutils literal notranslate"><span class="pre">DataFlow.worker_exitcodes</span></code> after
+<code class="docutils literal notranslate"><span class="pre">stop_collection()</span></code>.</p>
 <p>Read timeouts use a short polling interval for stop responsiveness. During an
 established stream, a waiting-for-data warning is emitted only after two seconds
 without a complete data packet, once per sustained stall. A counter-detected
@@ -177,7 +212,7 @@ graph (in Morelia) consists of three parts:</p>
 </ul>
 <p>Let’s expand on each of those concepts.</p>
 <p>A <strong>data source</strong> (or more simply <em>source</em>) is anything that supplies <a class="reference internal" href="Morelia.packet.data.html"><span class="doc">POD data packets</span></a>. For almost all use-cases, this will be a
-data acquisition device such as an 8206HR, 8401HR, or 8274D.</p>
+data acquisition device such as an 8206HR, 8401HR, 8401HS or 8274D.</p>
 <p>A <strong>data sink</strong> (oftentimes just called a <em>sink</em>), is a place to you want to send data. Some examples of this are EDF files, PVFS files, or even
 a time-series database like InfluxDB.</p>
 <p>We then relate sources to sinks via a one-to-many mapping with following constraint: A source can map to many sinks, but a sink can only map
@@ -215,15 +250,12 @@ any devices you want in the API. As an example, let’s connect to three 8206HR 
 <span class="n">pod_3</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB2'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 </pre></div>
 </div>
-<p>At this point, we may want to set a sample rate other than the default.
-The sample rate of a device is acessible via to the <code class="docutils literal notranslate"><span class="pre">sample_rate</span></code>
-attribute. Just like any attribute in Python, this can be
-used to view the currenly set sample rate (in Hz) as well as change it.
-It is worth noting, you will not be allowed to set a sample rate higher
-than the maximum allowable for the device. The maximum allowable
-sample rate is available via the <code class="docutils literal notranslate"><span class="pre">max_sample_rate</span></code> attribute.</p>
-<p>As a quick example, if we wanted to set the sample rate of <code class="docutils literal notranslate"><span class="pre">pod_2</span></code>
-to be 1300 Hz, we coud insert the following code:</p>
+<p>On an 8206HR, call <code class="docutils literal notranslate"><span class="pre">prepare_sample_rate(1000)</span></code> before creating sinks to
+request 1,000 sps and verify the rate with <code class="docutils literal notranslate"><span class="pre">GET</span> <span class="pre">SAMPLE</span> <span class="pre">RATE</span></code>. A mismatch
+produces a warning and the reported rate is used for timing and recording.
+An invalid reply or timeout stops setup. Call <code class="docutils literal notranslate"><span class="pre">prepare_sample_rate()</span></code>
+without an argument to verify the existing rate. The <code class="docutils literal notranslate"><span class="pre">max_sample_rate</span></code>
+property gives the upper limit.</p>
 <div class="highlight-python notranslate"><div class="highlight"><pre><span></span><span class="c1"># Import the proper class.</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">Morelia.Devices</span><span class="w"> </span><span class="kn">import</span> <span class="n">Pod8206HR</span>
 
@@ -232,8 +264,8 @@ to be 1300 Hz, we coud insert the following code:</p>
 <span class="n">pod_2</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB1'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 <span class="n">pod_3</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB2'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 
-<span class="c1"># Change the sample rate of pod_2 to be 1300 Hz.</span>
-<span class="n">pod_2</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="mi">1300</span>
+<span class="n">actual_rate</span> <span class="o">=</span> <span class="n">pod_2</span><span class="o">.</span><span class="n">prepare_sample_rate</span><span class="p">(</span><span class="mi">1000</span><span class="p">)</span>
+<span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Recording pod_2 at </span><span class="si">{</span><span class="n">actual_rate</span><span class="si">}</span><span class="s2"> sps"</span><span class="p">)</span>
 </pre></div>
 </div>
 <p>However, if we tried to set the sample rate of <code class="docutils literal notranslate"><span class="pre">pod_2</span></code> to be 5000 Hz
@@ -261,9 +293,15 @@ destinations to send data to:</p>
 <tr class="row-odd"><td><p>QuestDB</p></td>
 <td><p><code class="docutils literal notranslate"><span class="pre">QuestSink</span></code></p></td>
 </tr>
+<tr class="row-even"><td><p>PVFS File</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">PvfsSink</span></code></p></td>
+</tr>
+<tr class="row-odd"><td><p>Live plot</p></td>
+<td><p><code class="docutils literal notranslate"><span class="pre">PlotSink</span></code></p></td>
+</tr>
 </tbody>
 </table>
-<p>With plans for PVFS files in the near future. Depending on the sink, different parameters
+<p>Depending on the sink, different parameters
 are passed in the constructors of those objects. For specific and extensive documentation,
 on the specific parameters of each sink, please see the documentation of <a class="reference internal" href="Morelia.Stream.sink.html"><span class="doc">Morelia.Stream.sink</span></a>
 , we will not cover it here for the sake of brevity.</p>
@@ -277,8 +315,7 @@ on the specific parameters of each sink, please see the documentation of <a clas
 <span class="n">pod_2</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB1'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 <span class="n">pod_3</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB2'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 
-<span class="c1"># Change the sample rate of pod_2 to be 1300 Hz.</span>
-<span class="n">pod_2</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="mi">1300</span>
+<span class="n">pod_2</span><span class="o">.</span><span class="n">prepare_sample_rate</span><span class="p">(</span><span class="mi">1000</span><span class="p">)</span>
 
 <span class="c1"># Create EDF sinks.</span>
 <span class="n">edf_dump_1</span> <span class="o">=</span> <span class="n">EDFSink</span><span class="p">(</span><span class="s1">'dump_1.edf'</span><span class="p">,</span> <span class="n">pod_1</span><span class="p">)</span>
@@ -305,8 +342,7 @@ sentence, let’s see what it looks like in our example.</p>
 <span class="n">pod_2</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB1'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 <span class="n">pod_3</span> <span class="o">=</span> <span class="n">Pod8206HR</span><span class="p">(</span><span class="s1">'/dev/ttyUSB2'</span><span class="p">,</span> <span class="mi">10</span><span class="p">)</span>
 
-<span class="c1"># Change the sample rate of pod_2 to be 1300 Hz.</span>
-<span class="n">pod_2</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="mi">1300</span>
+<span class="n">pod_2</span><span class="o">.</span><span class="n">prepare_sample_rate</span><span class="p">(</span><span class="mi">1000</span><span class="p">)</span>
 
 <span class="c1"># Create EDF sinks.</span>
 <span class="n">edf_dump_1</span> <span class="o">=</span> <span class="n">EDFSink</span><span class="p">(</span><span class="s1">'dump_1.edf'</span><span class="p">,</span> <span class="n">pod_1</span><span class="p">)</span>
@@ -378,7 +414,7 @@ to create a custom sink, your class must be a subclass of <code class="docutils 
           </div>
           <footer><div class="rst-footer-buttons" role="navigation" aria-label="Footer">
         <a href="getting_started.html" class="btn btn-neutral float-left" title="The Hitchhiker’s Guide to Morelia 🐍" accesskey="p" rel="prev"><span class="fa fa-arrow-circle-left" aria-hidden="true"></span> Previous</a>
-        <a href="terraform.html" class="btn btn-neutral float-right" title="Visualizing Data During Streams 😎" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
+        <a href="8401hr_hardware.html" class="btn btn-neutral float-right" title="8401HR hardware test at 20,000 sps" accesskey="n" rel="next">Next <span class="fa fa-arrow-circle-right" aria-hidden="true"></span></a>
     </div>
 
   <hr/>

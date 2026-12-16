@@ -48,6 +48,7 @@
               <ul class="current">
 <li class="toctree-l1"><a class="reference internal" href="getting_started.html">The Hitchhiker’s Guide to Morelia 🐍</a></li>
 <li class="toctree-l1"><a class="reference internal" href="streaming.html">Streaming From Data Acquisition Systems 🤠</a></li>
+<li class="toctree-l1"><a class="reference internal" href="8401hr_hardware.html">8401HR hardware test at 20,000 sps</a></li>
 <li class="toctree-l1"><a class="reference internal" href="terraform.html">Visualizing Data During Streams 😎</a></li>
 <li class="toctree-l1"><a class="reference internal" href="docker_influx_grafana.html">Specifics with Docker, Influx, and Grafana 📈</a></li>
 <li class="toctree-l1"><a class="reference internal" href="sleep_dep.html">Controlling Sleep Deprivation Systems 😴</a></li>
@@ -218,17 +219,14 @@
             <span class="p">(</span><span class="s2">"pod_3"</span><span class="p">,</span> <span class="n">pod_3</span><span class="p">),</span>
             <span class="p">(</span><span class="s2">"pod_4"</span><span class="p">,</span> <span class="n">pod_4</span><span class="p">)]</span>
 
-<span class="c1"># update the sample rates of all of the pod devices to 500</span>
-<span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">pod</span> <span class="ow">in</span> <span class="n">pod_list</span><span class="p">:</span>
-  <span class="n">pod</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="mi">500</span>
-  <span class="n">sample_rate</span> <span class="o">=</span> <span class="n">pod</span><span class="o">.</span><span class="n">write_read</span><span class="p">(</span><span class="s1">'GET SAMPLE RATE'</span><span class="p">)</span><span class="o">.</span><span class="n">payload</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-  <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Sample rate value of </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> after update to 500: </span><span class="si">{</span><span class="n">sample_rate</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-
-<span class="c1"># update the sample rates of all of the pod devices to 2000 (maximum)</span>
-<span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">pod</span> <span class="ow">in</span> <span class="n">pod_list</span><span class="p">:</span>
-  <span class="n">pod</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="mi">2000</span>
-  <span class="n">sample_rate</span> <span class="o">=</span> <span class="n">pod</span><span class="o">.</span><span class="n">write_read</span><span class="p">(</span><span class="s1">'GET SAMPLE RATE'</span><span class="p">)</span><span class="o">.</span><span class="n">payload</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
-  <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"Sample rate value of </span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> after update to 2000: </span><span class="si">{</span><span class="n">sample_rate</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+<span class="c1"># Verify each requested rate directly on the device.</span>
+<span class="k">for</span> <span class="n">requested</span> <span class="ow">in</span> <span class="p">(</span><span class="mi">1000</span><span class="p">,</span> <span class="mi">2000</span><span class="p">):</span>
+  <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">pod</span> <span class="ow">in</span> <span class="n">pod_list</span><span class="p">:</span>
+    <span class="n">pod</span><span class="o">.</span><span class="n">sample_rate</span> <span class="o">=</span> <span class="n">requested</span>
+    <span class="n">actual</span> <span class="o">=</span> <span class="n">pod</span><span class="o">.</span><span class="n">write_read</span><span class="p">(</span><span class="s1">'GET SAMPLE RATE'</span><span class="p">)</span><span class="o">.</span><span class="n">payload</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span>
+    <span class="k">if</span> <span class="n">actual</span> <span class="o">!=</span> <span class="n">requested</span><span class="p">:</span>
+      <span class="k">raise</span> <span class="ne">RuntimeError</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> reported </span><span class="si">{</span><span class="n">actual</span><span class="si">}</span><span class="s2"> sps, expected </span><span class="si">{</span><span class="n">requested</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
+    <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">name</span><span class="si">}</span><span class="s2"> is running at </span><span class="si">{</span><span class="n">actual</span><span class="si">}</span><span class="s2"> sps"</span><span class="p">)</span>
 
 <span class="c1"># update the TTL of all of the pod devices to 0</span>
 <span class="k">for</span> <span class="n">name</span><span class="p">,</span> <span class="n">pod</span> <span class="ow">in</span> <span class="n">pod_list</span><span class="p">:</span>
