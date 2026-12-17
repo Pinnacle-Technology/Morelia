@@ -10,6 +10,7 @@ from typing import NamedTuple
 
 from Morelia.Devices import Pod8401HS
 from Morelia.Stream.sink import PvfsSink, SinkInterface
+from Morelia.ParamSchema.ParamSchema import ParamSchema
 
 
 _log = logging.getLogger("Morelia.8401")
@@ -158,6 +159,10 @@ class AveragingSink(SinkInterface):
     def get_dict(self):
         # DataFlow supplies the worker's newly opened device separately.
         return {"rates": self.rates, "targets": self.targets}
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(required=frozenset({"rates", "targets"}), optional=frozenset(), validators={})
 
     def __enter__(self):
         # Only the downstream sinks see the output rate. Never change the

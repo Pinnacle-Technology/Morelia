@@ -12,6 +12,8 @@ import Morelia.packet.conversion as conv
 
 from functools import partial
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+
 # authorship
 __author__      = "Sree Kondi"
 __maintainer__  = "Thresa Kelly"
@@ -454,17 +456,22 @@ class Pod8274D(AcquisitionDevice) :
             self._sample_rate = sample_rate_index * 8 if self._is_hr else self._SAMPLE_RATE_INDEX[sample_rate_index]
         return self._sample_rate
         # return r
+
+    def _valid_sample_rates(self) -> tuple[int, ...]:
+        if self._is_hr:
+            return self._HR_SAMPLE_RATES
+        return tuple(self._SAMPLE_RATE_INDEX.values())
+
+    def get_sample_rate_index(self, rate: int) -> int | None:
+        """Return the SET SAMPLE RATE argument for ``rate``, or None if invalid."""
+        if self._is_hr:
+            return rate // 8 if rate in self._HR_SAMPLE_RATES else None
+        return next((k for k, v in self._SAMPLE_RATE_INDEX.items() if v == rate), None)
     
     @sample_rate.setter
     def sample_rate(self, rate: int) -> None:
-        if self._is_hr:
-            valid_rates = self._HR_SAMPLE_RATES
-            key = rate // 8 if rate in valid_rates else None
-        else:
-            valid_rates = tuple(self._SAMPLE_RATE_INDEX.values())
-            key = next((index for index, value in self._SAMPLE_RATE_INDEX.items() if value == rate), None)
-        if key is None:
-            raise ValueError(f'Sample rate {rate} not valid. Please use one of the following valid sample rates: {list(valid_rates)}')
+        self._check_sample_rate(rate)
+        key = self.get_sample_rate_index(rate)
         r = self.write_read('SET SAMPLE RATE', key)
         if r.command_number != 211: # Successfully set sample rate
             raise RuntimeWarning(f"WARNING: Sample rate may not have been set. Current sample rate: {self.sample_rate}")
@@ -481,3 +488,17 @@ class Pod8274D(AcquisitionDevice) :
         if self._transmitter_name is not None:
             d['transmitter_name'] = self._transmitter_name
         return d
+
+    def _check_sample_rate(self, value: object) -> None:
+        if self.get_sample_rate_index(value) is None:
+            raise ValueError(f'Sample rate {value} not valid. Please use one of the following valid sample rates: {list(self._valid_sample_rates())}')
+
+    @property
+    def param_schema(self):
+        return ParamSchema(
+            required=frozenset({"transmitter_name"}),
+            optional=frozenset({"sample_rate"}),
+            validators={
+                "sample_rate": self._check_sample_rate,
+            },
+        )

@@ -409,7 +409,7 @@ class Pod :
     
     def write_read(self, cmd: str|int, payload:int|bytes|tuple[int|bytes]=None, validate_checksum:bool=True, timeout_sec: int|float = 5) -> PodPacket :
         """
-        Writes a command with optional payload to POD device, then reads (once) the device response.
+        Write a command and return its matching control response.
 
         :param cmd: Command number. 
         :param payload: None when there is no payload. If there is a payload, set to an integer value or a bytes string. Defaults to None.
@@ -418,8 +418,7 @@ class Pod :
 
         :raises TimeoutError: If the device does not respond within the specified timeout.
         
-        :return: POD packet beginning with STX and ending with ETX. This may \
-                be a control packet, data packet, or an unformatted packet (STX+something+ETX). 
+        :return: The control packet whose command number matches ``cmd``.
         """
         _log.debug("Sending %s via %s (timeout %s s)", cmd,
                    type(self._port).__name__ if self._port is not None else "control queue", timeout_sec)
@@ -441,8 +440,8 @@ class Pod :
         #if port exists,
         if self._port is not None:
 
-            #loops until it finds a control packet, and returns the found control packet.
-            #discard bad-checksum/stray packets (e.g. data packet or sync) so we only return a valid control response.
+            # Discard bad-checksum, data, sync, and stale control packets until
+            # the response for this command arrives.
             while time.time() - start < timeout_sec:
                 try:
                     packet = self.read_pod_packet(validate_checksum, timeout_sec)
@@ -458,6 +457,10 @@ class Pod :
                 if isinstance(packet, ControlPacket):
                     _log.debug("%s response command=%s expected=%s after %.3f s, discarded=%d",
                                cmd, packet.command_number, expected_cmd_num, time.time() - start, discarded)
+                if (
+                    isinstance(packet, ControlPacket)
+                    and packet.command_number == expected_cmd_num
+                ):
                     return packet
 
                 discarded += 1

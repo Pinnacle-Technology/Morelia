@@ -235,6 +235,17 @@ def test_hs_calibration_timeout_fails_acquisition(hs_pod):
         source.get_data(1, Event(), hs_pod, [PlotSink(Queue(), hs_pod)])
 
 
+def test_source_failure_goes_to_callback_when_caller_owns_it(hs_pod):
+    hs_pod.refresh_adc_offsets = Mock(side_effect=TimeoutError("GET OFFSET"))
+    events = []
+    with patch.object(source, "threading"):
+        source.get_data(1, Event(), hs_pod, [PlotSink(Queue(), hs_pod)], on_source_error=events.append)
+    event, = events
+    assert event["failure_kind"] == "source_stream" and event["state"] == "failed"
+    assert event["exception_type"] == "TimeoutError" and "GET OFFSET" in event["message"]
+    assert hs_pod._port is not None  # The caller closes the port.
+
+
 def test_20k_plot_decimates_before_expanding_and_sends_every_25_ms(pod):
     pod._sample_rate = (20000,)
     queue = Queue()

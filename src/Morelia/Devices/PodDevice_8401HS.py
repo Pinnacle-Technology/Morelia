@@ -1,6 +1,7 @@
 # local imports 
 from Morelia.Devices import Pod, Preamp
 from Morelia.Devices._buffered_8401 import _Buffered8401
+from Morelia.ParamSchema.ParamSchema import ParamSchema
 from Morelia.Devices.preamp_config import lookup_preamp_config, ChannelConfig
 from Morelia.packet import ControlPacket, PrimaryChannelMode, SecondaryChannelMode
 from Morelia.packet.data.data_packet_8401hs import DataPacket8401HS
@@ -1216,3 +1217,11 @@ class Pod8401HS(_Buffered8401):
             "input_ground3": "input_ground3",
         },
     }
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(
+            required=frozenset({"preamp", "primary_channel_modes", "secondary_channel_modes"}),
+            optional=frozenset({"ss_gain", "preamp_gain"}),
+            validators={},
+        )

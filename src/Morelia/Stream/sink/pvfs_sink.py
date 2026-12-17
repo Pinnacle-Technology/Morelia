@@ -15,6 +15,9 @@ import time
 from contextlib import contextmanager
 from queue import Empty, Full
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+from functools import partial
+
 _log = logging.getLogger(__name__)
 
 
@@ -35,7 +38,22 @@ except ImportError:
 from Morelia.Stream.sink import SinkInterface
 from Morelia.Stream.device_layout import resolve_layout
 from Morelia.packet.data import DataPacket
-from Morelia.Devices import AcquisitionDevice
+from Morelia.Devices import Pod8401HR, AcquisitionDevice, Preamp
+
+
+def pvfs_8401_channel_names(preamp: Preamp | None) -> tuple[str, ...]:
+    positions = ("A", "B", "C", "D")
+    if preamp is None:
+        return positions
+    mapping = Pod8401HR.get_channel_map_for_preamp_device(preamp)
+    if mapping is None or any(position not in mapping for position in positions):
+        raise ValueError(f"PVFS cannot resolve 8401HR preamp {preamp!r}")
+    labels = tuple(mapping[position] for position in positions)
+    # PVFS needs distinct names even when several physical positions say NC.
+    return tuple(
+        f"{label}_{position}" if labels.count(label) > 1 else label
+        for label, position in zip(labels, positions)
+    )
 
 _PVFS_IMPORT_ERROR = None
 try:
@@ -168,6 +186,8 @@ class PvfsSink(SinkInterface):
     :param use_writer_process: If True, all PVFS I/O runs in a dedicated child process, receiving batches of up to 256 samples. Recommended at sample rates >= 5000 sps when used alongside PlotSink.
     """
 
+    supports_missing_samples = True
+
     def __init__(
         self,
         file_path: str,
@@ -190,6 +210,9 @@ class PvfsSink(SinkInterface):
         self._channels = self._layout.channel_names
         self._units = self._layout.units
 
+        if isinstance(self._pod, Pod8401HR) and self._pod.preamp is not None:
+            # PVFS channel names must be unique; preamp maps can repeat "NC".
+            self._channels = pvfs_8401_channel_names(self._pod.preamp)
         self._use_writer_process = use_writer_process
         self.observe_on_scheduler = None if use_writer_process else observe_on_scheduler
         self._device_preferences = device_preferences
@@ -294,7 +317,12 @@ class PvfsSink(SinkInterface):
         return False
 
     def flush(self, timestamp: int, packet: DataPacket) -> None:
-        for sample_ns, values in self._layout.expand(timestamp, packet):
+        if getattr(packet, "is_missing_sample", False):
+            # Gap marker from the source: keep the sample grid with NaN values.
+            rows = [(timestamp, (float("nan"),) * len(self._channels))]
+        else:
+            rows = self._layout.expand(timestamp, packet)
+        for sample_ns, values in rows:
             if self._use_writer_process:
                 if not self._pending:
                     self._batch_start_ns = sample_ns
@@ -316,3 +344,17 @@ class PvfsSink(SinkInterface):
             "use_writer_process": self._use_writer_process,
             "device_preferences": self._device_preferences,
         }
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(
+            required=frozenset(),
+            optional=frozenset(
+                {"file_path", "observe_on_scheduler", "use_writer_process", "device_preferences"}
+            ),
+            validators={
+                "observe_on_scheduler": self._check_observe_on_scheduler,
+                "use_writer_process": partial(self._check_bool, key="use_writer_process"),
+                "device_preferences": self._check_device_preferences,
+            },
+        )

@@ -7,6 +7,8 @@ __license__     = 'New BSD License'
 __copyright__   = 'Copyright (c) 2023, James Hurd'
 __email__       = 'sales@pinnaclet.com'
 
+import abc
+
 try:
     from typing import Self
 except ImportError:
@@ -14,9 +16,11 @@ except ImportError:
 from datetime import datetime
 from typing import Union
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+
 from Morelia.Devices import Pod
 
-class AcquisitionDevice(Pod):
+class AcquisitionDevice(Pod, metaclass=abc.ABCMeta):
     """
     This class is the parent of any device that can stream (i.e. data acquisiton devices).
 
@@ -29,7 +33,10 @@ class AcquisitionDevice(Pod):
     :param use_d2xx: If True, use FTDI D2XX direct USB communication instead of COM port. Requires ftd2xx (Windows) or pylibftdi (Linux/Mac). Defaults to False.
 
     """
-    def __init__(self, port: str|int, max_sample_rate: int, baudrate:int=9600, device_name: str | None =  None, 
+    #: Class-wise const showing samples per channel carried in one data packet. Default to 1 for 8401 and 8206, will be overwritten by 8274.
+    SAMPLES_PER_PACKET: int = 1
+
+    def __init__(self, port: str|int, max_sample_rate: int, baudrate:int=9600, device_name: str | None =  None,
                  get_sample_rate_cmd_no: int = 100, set_sample_rate_cmd_no: int = 101, use_d2xx: bool = False) -> None:
 
         super().__init__(port, baudrate=baudrate, device_name=device_name, use_d2xx=use_d2xx) 
@@ -168,6 +175,11 @@ class AcquisitionDevice(Pod):
             combined.update(device_map)
         return combined
 
+    @property
+    @abc.abstractmethod
+    def param_schema(self) -> ParamSchema:
+        pass
+
     def __enter__(self) -> Self:
         # Open port on first use when using D2XX (port is deferred in __init__ to avoid
         # main process holding the device and causing the worker to block on open).
@@ -200,3 +212,4 @@ class AcquisitionDevice(Pod):
 
         #explicitly tell the context manager to propagate execptions.
         return False
+

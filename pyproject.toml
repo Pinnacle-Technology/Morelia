@@ -22,6 +22,7 @@ dependencies = [
   "toml",
   "pypvfs>=1.1.0,<2",
   "typing_extensions>=4.0; python_version < '3.11'",
+  "python-osc",
 ]
 
 [project.optional-dependencies]

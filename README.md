@@ -63,12 +63,7 @@ Then run:
 pip install ptech-morelia
 ```
 
-`ptech-morelia` depends on **`pypvfs`** (Pinnacle PVFS bindings). Until **`pypvfs` 0.1.0** (or newer) is published on PyPI with the full `pvfs_tools` implementation, install it from a local checkout first:
-
-```bash
-pip install -e /path/to/pypvfs
-pip install ptech-morelia
-```
+`pip` also installs `pypvfs`, the Pinnacle PVFS bindings. Morelia requires `pypvfs` 1.1.0 or later in the 1.x series.
 
 To install from a local clone: `pip install .` (or `pip install .[plot]` to include plotting support)
 
@@ -161,7 +156,7 @@ cd pypvfs/src/pvfs_tools/Core
 pip install -e ../../..
 ```
 
-Requires `cmake` and a C++17 compiler (e.g. `g++`). Use `pip install -e path/to/pypvfs` in the same environment as Morelia until a matching **pypvfs** release is on PyPI.
+The native build requires `cmake` and a C++17 compiler such as `g++`. Install the rebuilt checkout with `pip install -e path/to/pypvfs` in Morelia's virtual environment.
 
 ### Standalone PVFS tools (EDF / WebM / CLI)
 

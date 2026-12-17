@@ -17,6 +17,8 @@ from Morelia.Stream.device_layout import resolve_layout
 from Morelia.Devices import AcquisitionDevice
 from Morelia.packet.data import DataPacket
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+
 class BufferSink(SinkInterface):
     """Stream data to a buffer.
 
@@ -82,3 +84,11 @@ class BufferSink(SinkInterface):
             'buffer': self.buffer,
             'batch_size': self._batch_size,
         }
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(
+            required=frozenset(),
+            optional=frozenset({"batch_size"}),
+            validators={},
+        )
