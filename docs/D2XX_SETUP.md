@@ -1,6 +1,6 @@
 # D2XX Direct USB Communication Setup
 
-This guide explains how to use FTDI D2XX direct USB communication instead of COM port communication for better performance and reliability.
+This guide explains how to use native FTDI D2XX USB access instead of a COM port. Native USB access bypasses the COM-port API; performance and reliability must be measured on your hardware.
 
 **Diagnostic:** To verify your Python/PowerShell D2XX setup (library, drivers, device list, open, and read timeout), run:
 ```bash
@@ -33,7 +33,7 @@ pip install ptech-morelia[d2xx]  # Installs platform-appropriate library
 
 **Note:** The `ftd2xx` Python library wraps the official FTDI D2XX DLL, so you must have the drivers installed.
 
-**D2XX configuration:** The Morelia D2XX path uses **115200 baud** and **RTS/CTS hardware flow control** by default when you pass `baudrate=115200` to the POD device (e.g. in `d2xx_example.py`). This is set in `D2XXComm` when opening the device.
+**D2XX configuration:** The example explicitly requests **115200 baud**. Use the baud rate and flow control appropriate for your device; D2XX does not inherently mean 115200 baud.
 
 ### Option 2: Linux/Mac
 
@@ -69,11 +69,7 @@ pip install ptech-morelia[d2xx]  # Installs platform-appropriate library
    - Install `pylibftdi` in WSL: `pip install pylibftdi`
    - Install `libftdi` in WSL: `sudo apt-get install libftdi1-dev`
    - Set up USB passthrough (see WSL USB documentation)
-   - Configure udev rules: `sudo nano /etc/udev/rules.d/99-ftdi.rules` with:
-     ```
-     SUBSYSTEM=="usb", ATTRS{idVendor}=="0403", MODE="0666"
-     ```
-   - Reload udev: `sudo udevadm control --reload-rules && sudo udevadm trigger`
+   - If the SDK needs raw USB access, create a udev rule scoped to the device's vendor ID, product ID, and serial number when available. Set `MODE="0660"` and `GROUP` to a dedicated group for the SDK account. VCP access uses the `dialout` group for the serial port.
 
 **Note:** Native Linux installations work better than WSL for D2XX. Consider using a native Linux system or Windows for production use.
 
@@ -153,19 +149,17 @@ if __name__ == "__main__":
 ### Device not found
 - Make sure the device is connected
 - Check that no other program is using the device
-- Try using the device index instead of serial number
+- Check the exact serial, including leading zeros, case, and channel suffix
+- Blank or duplicate serials require explicit hardware identification; do not guess by enumeration index
 - On Windows, ensure FTDI D2XX drivers are installed (not just VCP drivers)
 
-## Benefits of D2XX
+## Driver coexistence
 
-- **Better Performance:** Direct USB communication bypasses OS serial layer
-- **Lower Latency:** Fewer layers between your code and device
-- **More Reliable:** Less prone to timeouts and buffer issues
-- **Better Error Handling:** Direct access to USB status
+Windows FTDI CDM can expose both VCP and D2XX. A COM port's presence does not mean the native interface is absent. Applications must not communicate through both interfaces at the same time. Native serials are not COM numbers; never convert `COM3` into FTDI device index 3. See [FTDI's driver documentation](https://www.ftdichip.com/Support/Knowledgebase/2000installingftdidevicedriver.htm).
 
 ## Fallback to COM Port
 
-If D2XX is not available or fails, you can always fall back to COM port communication:
+If a VCP interface is available, stop acquisition and reconnect over the COM port. Morelia does not switch interfaces automatically after a native error:
 
 ```python
 pod = Pod8206HR('COM9', 100, use_d2xx=False)  # or omit use_d2xx parameter

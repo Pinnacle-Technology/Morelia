@@ -18,6 +18,8 @@ from Morelia.Stream.device_layout import resolve_layout
 from Morelia.Devices import AcquisitionDevice
 from Morelia.packet.data import DataPacket
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+
 class CSVSink(SinkInterface):
     """Stream data to a CSV file, truncates the destination file each time.
     
@@ -25,6 +27,8 @@ class CSVSink(SinkInterface):
     :param pod: POD device data is being streamed from.
     :param observe_on_scheduler: If set (e.g. "thread_pool"), run flush() on that scheduler so the stream is not blocked by CSV I/O. Optional; queue is unbounded.
     """
+
+    supports_missing_samples = True
 
     def __init__(self, file_path: str, pod: AcquisitionDevice, observe_on_scheduler: str | None = None) -> None:
         """Class constructor."""
@@ -54,6 +58,10 @@ class CSVSink(SinkInterface):
         """
         :meta private:
         """
+        if getattr(packet, "is_missing_sample", False):
+            # Gap marker from the source: one blank row keeps the timeline honest.
+            self._csv_writer.writerow((timestamp,) + (None,) * len(self._layout.channel_names))
+            return
         for ts, values in self._layout.expand(timestamp, packet):
             self._csv_writer.writerow((ts,) + values)
 
@@ -62,3 +70,11 @@ class CSVSink(SinkInterface):
             'file_path': self._file_path,
             'observe_on_scheduler': self.observe_on_scheduler,
         }
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(
+            required=frozenset(),
+            optional=frozenset({"file_path", "observe_on_scheduler"}),
+            validators={"observe_on_scheduler": self._check_observe_on_scheduler},
+        )

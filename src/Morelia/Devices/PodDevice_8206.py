@@ -5,6 +5,7 @@ import time
 
 from Morelia.Devices import AcquisitionDevice, Pod
 from Morelia.packet.data import DataPacket8206
+from Morelia.ParamSchema.ParamSchema import ParamSchema
 
 
 class Pod8206(AcquisitionDevice):
@@ -197,3 +198,11 @@ class Pod8206(AcquisitionDevice):
                     use_d2xx=self._use_d2xx,
                     sample_rate=None if self._sample_rate is None else self._sample_rate[0],
                     eeg_gain_index=self._eeg_gain_index, emg_gain_index=self._emg_gain_index)
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(
+            required=frozenset({"preamp_gain"}),
+            optional=frozenset({"sample_rate", "eeg_gain_index", "emg_gain_index"}),
+            validators={},
+        )

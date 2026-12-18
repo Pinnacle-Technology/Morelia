@@ -22,6 +22,8 @@ from Morelia.Stream.device_layout import ilp_channel_tag, resolve_layout
 from Morelia.Devices import AcquisitionDevice
 from Morelia.packet.data import DataPacket
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+from functools import partial
 
 class InfluxSink(SinkInterface):
     """Stream data to InfluxDB for real-time monitoring.
@@ -138,3 +140,35 @@ class InfluxSink(SinkInterface):
             'measurement': self.measurement,
             'observe_on_scheduler': self.observe_on_scheduler,
         }
+
+    @staticmethod
+    def validate_api_token_env(value: object) -> None:
+        if not isinstance(value, str) or not value.strip() or "=" in value or "\x00" in value:
+            raise ValueError("api_token_env must be an environment variable name such as MORELIA_INFLUX_TOKEN")
+
+    @property
+    def param_schema(self) -> ParamSchema:
+        return ParamSchema(
+            required=frozenset({"api_token_env"}),
+            optional=frozenset(
+                {
+                    "url",
+                    "org",
+                    "bucket",
+                    "measurement",
+                    "observe_on_scheduler",
+                    "buffer_max_age_seconds",
+                    "buffer_max_bytes",
+                }
+            ),
+            validators={
+                "api_token_env": self.validate_api_token_env,
+                "url": partial(self._check_nonempty_string, key="url"),
+                "org": partial(self._check_nonempty_string, key="org"),
+                "bucket": partial(self._check_nonempty_string, key="bucket"),
+                "measurement": partial(self._check_nonempty_string, key="measurement"),
+                "observe_on_scheduler": self._check_observe_on_scheduler,
+                "buffer_max_age_seconds": partial(self._check_positive_number, key="buffer_max_age_seconds"),
+                "buffer_max_bytes": partial(self._check_positive_int, key="buffer_max_bytes"),
+            },
+        )

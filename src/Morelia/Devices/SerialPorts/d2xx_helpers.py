@@ -1,5 +1,7 @@
 """Helper functions for working with FTDI D2XX devices."""
 
+import sys
+
 # Try ftd2xx first (Windows with official FTDI drivers)
 try:
     import ftd2xx as ftd
@@ -41,7 +43,7 @@ def list_d2xx_devices():
     
     devices = []
     
-    if FTD2XX_AVAILABLE:
+    if FTD2XX_AVAILABLE and (not PYLIBFTDI_AVAILABLE or sys.platform == "win32"):
         # Use ftd2xx library
         try:
             num_devices = ftd.createDeviceInfoList()
@@ -79,14 +81,20 @@ def list_d2xx_devices():
             for idx, (manufacturer, description, serial) in enumerate(device_list):
                 devices.append({
                     'index': idx,
-                    'serial': serial.decode('utf-8') if serial else None,
-                    'description': description.decode('utf-8') if description else None,
-                    'manufacturer': manufacturer.decode('utf-8') if manufacturer else None
+                    'serial': _descriptor(serial),
+                    'description': _descriptor(description),
+                    'manufacturer': _descriptor(manufacturer),
                 })
         except Exception as e:
             raise Exception(f"Error listing pylibftdi devices: {e}")
     
     return devices
+
+
+def _descriptor(value):
+    if isinstance(value, bytes):
+        value = value.decode("utf-8")
+    return value or None
 
 
 def find_d2xx_device_by_serial(serial_number: str):

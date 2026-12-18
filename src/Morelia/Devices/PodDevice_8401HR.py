@@ -10,6 +10,10 @@ import Morelia.packet.legacy.Packet as Packet
 from functools import partial
 from typing import Union
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+
+_PRIMARY_CHANNEL_MODE_NAMES = frozenset({"EEG_EMG", "BIOSENSOR"})
+_SECONDARY_CHANNEL_MODE_NAMES = frozenset({"ANALOG", "DIGITAL"})
 
 def _deep_merge(base: dict, override: dict) -> None:
     """Merge *override* into *base* in-place.  Override values win for
@@ -70,7 +74,8 @@ class Pod8401HR(_Buffered8401):
                  preamp_gain: tuple[int|None]=(None, None, None, None), 
                  baudrate:int=9600,
                  device_name: str | None = None,
-                 use_d2xx: bool = False
+                 use_d2xx: bool = False,
+                 sample_rate: int | None = None
                 ) -> None :
         """Runs when an instance is constructed. It runs the parent's initialization. Then it updates \
         the _commands to contain the appropriate commands for an 8401HR POD device. Sets the _ss_gain \
@@ -86,16 +91,22 @@ class Pod8401HR(_Buffered8401):
             secondary_channel_modes=secondary_channel_modes,
             ss_gain=ss_gain,
             preamp_gain=preamp_gain,
+            sample_rate=sample_rate,
         )
 
     def _init_device(
-            self, 
+            self,
             preamp: Preamp,
             primary_channel_modes: tuple[PrimaryChannelMode],
             secondary_channel_modes: tuple[SecondaryChannelMode],
-            ss_gain: tuple[int|None]=(None, None, None, None), 
-            preamp_gain: tuple[int|None]=(None, None, None, None), 
+            ss_gain: tuple[int|None]=(None, None, None, None),
+            preamp_gain: tuple[int|None]=(None, None, None, None),
+            sample_rate: int | None = None,
     ):
+
+        if sample_rate is not None:
+            self._sample_rate = (sample_rate,)
+
             # set preamp.
         self._preamp: Preamp = preamp
         self._ss_gain = ss_gain
@@ -948,7 +959,7 @@ class Pod8401HR(_Buffered8401):
     _stream_frame_lengths = {0xB5: _STREAMING_PACKET_LEN}
 
     def get_dict(self):
-        return {
+        d = {
             'port': self.port,
             'preamp': self.preamp,
             'primary_channel_modes': self.primary_channel_modes,
@@ -959,6 +970,12 @@ class Pod8401HR(_Buffered8401):
             'device_name': self.device_name,
             'use_d2xx': self._use_d2xx,
         }
+        # get_dict() is the only channel a rebuilt source has to the worker
+        # process, so a cached rate must ride along or the worker asks the
+        # device for it. Matches Pod8206HR.get_dict().
+        if self._sample_rate is not None:
+            d['sample_rate'] = self._sample_rate[0]
+        return d
 
     # ------------ CONFIGURATION ------------ 
 
@@ -1197,3 +1214,73 @@ class Pod8401HR(_Buffered8401):
             "input_ground3": "input_ground3",
         },
     }
+
+    def _check_four_tuple(self, value: object, allowed: frozenset[str], key: str) -> None:
+        if not isinstance(value, tuple) or len(value) != 4:
+            raise ValueError(f"{key} must be a 4-tuple (one per channel A-D)")
+        self._check_tuple_values(value, allowed, key)
+
+
+    def _check_six_tuple(self, value: object, allowed: frozenset[str], key: str) -> None:
+        if not isinstance(value, tuple) or len(value) != 6:
+            raise ValueError(f"{key} must be a 6-tuple (EXT0, EXT1, TTL1, TTL2, TTL3, TTL4)")
+        self._check_tuple_values(value, allowed, key)
+
+
+    def _check_tuple_values(self, value: tuple[object, ...], allowed: frozenset[str], key: str) -> None:
+        bad = [v for v in value if v not in allowed]
+        if bad:
+            raise ValueError(f"{key} elements must be one of {sorted(allowed)}; got {bad!r}")
+
+
+    def _check_primary_channel_modes(self, value: object) -> None:
+        self._check_four_tuple(value, _PRIMARY_CHANNEL_MODE_NAMES, "primary_channel_modes")
+
+
+    def _check_secondary_channel_modes(self, value: object) -> None:
+        self._check_six_tuple(value, _SECONDARY_CHANNEL_MODE_NAMES, "secondary_channel_modes")
+
+
+    def _check_ss_gain(self, value: object) -> None:
+        if not isinstance(value, tuple) or len(value) != 4:
+            raise ValueError("ss_gain must be a 4-tuple (one per channel A-D)")
+        for v in value:
+            if v != 1 and v != 5 and v is not None:
+                raise ValueError("ss_gain must be 1 or 5; set ss_gain to None if no-connect")
+
+
+    def _check_preamp_gain_tuple(self, value: object) -> None:
+        if not isinstance(value, tuple) or len(value) != 4:
+            raise ValueError("preamp_gain must be a 4-tuple (one per channel A-D)")
+        for v in value:
+            if v != 10 and v != 100 and v is not None:
+                raise ValueError(
+                    "preamp_gain must be 10 or 100; for biosensors, preamp_gain is None"
+                )
+
+    def _check_preamp(self, value: object) -> None:
+        if value not in Preamp.__members__:
+            raise ValueError(
+                f"preamp must be one of {sorted(Preamp.__members__)}; got {value!r}"
+            )
+
+    def _check_sample_rate(self, value: object) -> None:
+        if not isinstance(value, int) or isinstance(value, bool) or not 2000 <= value <= 20_000:
+            raise ValueError("sample_rate must be an integer >= 2000 and <= 20,000")
+
+    @property
+    def param_schema(self):
+        return ParamSchema(
+            required=frozenset(
+                {"preamp", "primary_channel_modes", "secondary_channel_modes"}
+            ),
+            optional=frozenset({"ss_gain", "preamp_gain", "sample_rate"}),
+            validators={
+                "preamp": self._check_preamp,
+                "primary_channel_modes": self._check_primary_channel_modes,
+                "secondary_channel_modes": self._check_secondary_channel_modes,
+                "ss_gain": self._check_ss_gain,
+                "preamp_gain": self._check_preamp_gain_tuple,
+                "sample_rate": self._check_sample_rate,
+            },
+        )

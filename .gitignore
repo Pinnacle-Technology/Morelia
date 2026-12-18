@@ -48,3 +48,9 @@ tests/pvfs/test_create_pvfs_file.pvfs
 examples/device_examples/8206HR_scripts/end_times.log
 
 end_times.log
+
+# Local run output
+runtime-temp-*/
+.tmp*/
+.audit/
+/output/*

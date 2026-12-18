@@ -102,10 +102,8 @@ class PortIO :
             if port.startswith('COM'):
                 # assume that 'port' is the full name  
                 name = port.split(' ')[0]
-            elif port.startswith('/dev/tty'):
-                # /dev/tty is for Linux
-                # assume that 'port' is the full name  
-                name = port.split(' ')[0]
+            elif port.startswith('/dev/'):
+                name = port.partition(' - ')[0]
             else : 
                 # assume that 'port' is just the number 
                 name = 'COM' + port
@@ -273,7 +271,14 @@ class PortIO :
         if self.is_serial_closed():
             return None
         serial_port = self._serial_inst
-        if serial_port.timeout != timeout_sec:
+        # Skip sub-millisecond timeout changes: on Windows each update costs a
+        # SetCommTimeouts call, and the driver only has millisecond resolution.
+        current = serial_port.timeout
+        if current is None or timeout_sec is None or current <= 0 or timeout_sec <= 0:
+            need_update = current != timeout_sec
+        else:
+            need_update = max(1, int(current * 1000)) != max(1, int(timeout_sec * 1000))
+        if need_update:
             serial_port.timeout = timeout_sec
         return serial_port.read(numBytes)
     
