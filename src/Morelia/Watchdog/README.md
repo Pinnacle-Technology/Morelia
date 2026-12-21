@@ -447,11 +447,15 @@ After escalation, the watcher:
 
 1. Stops the affected worker.
 2. Waits for its serial port to be present and openable.
-3. Rebuilds the source and sinks from saved configuration.
-4. Starts only that stream.
-5. Verifies the new worker with a PING through the DataFlow queue. If PING
-   times out, it waits for fresh replacement-worker data for
-   `ceil(failure_threshold / 2)` watcher intervals.
+3. Resets the device and clears the previous worker's heartbeat.
+4. Rebuilds and starts only that stream.
+5. Waits for a fresh heartbeat from a live replacement worker. Missing-data
+   placeholders do not count. The watcher allows `ceil(failure_threshold / 2)`
+   checks for serial streams and uses the startup deadline for native streams.
+
+Automatic stream recovery skips PING. Reports show `ping_status="skipped"`
+and `verification="data"` once the new worker receives samples. Standalone
+device monitoring still uses PING.
 
 The watchdog makes at most `max_auto_restart_attempts` automatic rebuilds for
 one incident. If every attempt fails verification, it stops the worker and

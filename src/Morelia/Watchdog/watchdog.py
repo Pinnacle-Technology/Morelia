@@ -350,14 +350,10 @@ class Watchdog:
             - waiting_for_port: the expected port is absent from the OS list.
             - waiting_for_port_release: the port exists but cannot be opened.
             - restart_failed: rebuilding or starting the stream failed.
-            - waiting_for_heartbeat: PING failed after restart and the worker
-              is being verified through fresh sample data.
-            - connection_restored: restart succeeded and was verified by PING or a
-              fresh replacement-worker heartbeat.
-            - reconnect_failed_stop_stream_failed: PING failed after restart,
-              and stopping that failed restart also raised.
-            - reconnect_failed_stop_stream_completed: PING failed after
-              restart, and the restarted worker was stopped successfully.
+            - waiting_for_heartbeat: awaiting samples from the restarted worker.
+            - connection_restored: the live replacement worker has a fresh heartbeat.
+            - reconnect_failed_stop_stream_failed: verification and cleanup failed.
+            - reconnect_failed_stop_stream_completed: stopped the unverified worker.
             - None: no action field is available.
           - reason: str or None. Compact rule text or the verbose summary.
           Verbose stream keys:
@@ -958,14 +954,10 @@ class StreamWatcher (threading.Thread):
           - waiting_for_port: the expected port is absent from the OS list.
           - waiting_for_port_release: the port exists but cannot be opened.
           - restart_failed: rebuilding or starting the stream failed.
-          - waiting_for_heartbeat: PING failed after restart and the worker
-            is awaiting fresh sample data.
-          - connection_restored: restart succeeded and was verified by PING or a
-            fresh replacement-worker heartbeat.
-          - reconnect_failed_stop_stream_failed: post-restart PING failed and
-            stopping that failed restart also raised.
-          - reconnect_failed_stop_stream_completed: post-restart PING failed
-            and the restarted worker was stopped successfully.
+          - waiting_for_heartbeat: awaiting samples from the restarted worker.
+          - connection_restored: the live replacement worker has a fresh heartbeat.
+          - reconnect_failed_stop_stream_failed: verification and cleanup failed.
+          - reconnect_failed_stop_stream_completed: stopped the unverified worker.
           - check_failed: the watcher caught an unexpected check error.
         - failure_reason: str or None
           (worker_dead | worker_missing | worker_unknown | heartbeat_stale |
@@ -984,7 +976,7 @@ class StreamWatcher (threading.Thread):
           - waiting_for_port_release: the port exists but cannot be opened.
           - restart_failed: rebuilding or starting the stream failed.
           - restart_completed_worker_not_response: restart completed, but the
-            worker did not answer the verification PING.
+            worker did not produce a fresh heartbeat.
           - check_failed: the connected-stream check raised unexpectedly.
           - None: no failure was detected.
         - failure_count: int, present on normal checks and reconnect attempts.
@@ -1599,26 +1591,23 @@ class StreamWatcher (threading.Thread):
             checks = max(checks, math.ceil(self._first_packet_timeout_sec / self._interval_sec))
         return checks
 
-    def _heartbeat_verify_result(self):
+    def _heartbeat_verify_result(self, *, worker_alive=False):
         grace = self._response_grace
         if grace is None:
             return None
         return {
-            "ok": any(result["status"] == "fresh" for result in grace["results"]),
+            "ok": worker_alive and bool(grace["results"]) and grace["results"][-1]["status"] == "fresh",
             "attempts_used": len(grace["results"]),
             "max_attempts": grace["max_attempts"],
             "remaining": grace["remaining"],
             "results": list(grace["results"]),
         }
 
-    def _finish_recovery_success(self, restart_result, verify_result, heartbeat_verify=None):
-        data_verified = isinstance(heartbeat_verify, dict) and heartbeat_verify.get("ok") is True
+    def _finish_recovery_success(self, restart_result, verify_result, heartbeat_verify, worker):
         self._set_recovery_progress(
-            "recovery_verified", ping_status="passed" if verify_result.get("ok") else "failed",
-            verification="data" if data_verified else "ping", clear_error=True,
+            "recovery_verified", ping_status="skipped", verification="data", clear_error=True,
         )
-        if data_verified:
-            self._set_recovery_progress("streaming", verification="data", clear_error=True)
+        self._set_recovery_progress("streaming", verification="data", clear_error=True)
         self._port_release_started_at = None
         physical_disconnect = self._physical_disconnect
         disconnect_episode_id = self._disconnect_episode_id
@@ -1638,22 +1627,7 @@ class StreamWatcher (threading.Thread):
         recovery_attempt = self._recovery_attempt()
         self._recovery_attempt_count = 0
         self._response_grace = None
-        heartbeat_results = (
-            heartbeat_verify.get("results", [])
-            if isinstance(heartbeat_verify, dict)
-            else []
-        )
-        if any(
-            result.get("status") in {"fresh", "stale"}
-            or result.get("packet_count", 0)
-            for result in heartbeat_results
-            if isinstance(result, dict)
-        ):
-            self._first_packet_seen = True
-        elif not self._first_packet_seen:
-            # A PING can verify the worker before sample data starts. Give that
-            # replacement worker its own first-packet startup window.
-            self._first_packet_started_at = time.monotonic()
+        self._first_packet_seen = True
         self._monitor.set_lifecycle_state(
             self.stream_index,
             "running",
@@ -1668,14 +1642,14 @@ class StreamWatcher (threading.Thread):
             "hardware_present": True,
             "failure_reason": None,
             "failure_count": 0,
-            "stream_status": self._safe_get_stream_status(),
+            "stream_status": worker,
             "restart_result": restart_result,
             "verify_result": verify_result,
+            "heartbeat_verify": heartbeat_verify,
+            "heartbeat": heartbeat_verify["results"][-1],
             "recovery_policy": self._recovery_policy,
             "recovery_attempt": recovery_attempt,
         }
-        if heartbeat_verify is not None:
-            result["heartbeat_verify"] = heartbeat_verify
         if physical_disconnect:
             result["disconnect"] = {
                 "recording_continued": False,
@@ -1726,22 +1700,22 @@ class StreamWatcher (threading.Thread):
         heartbeat = self._get_heartbeat()
         grace["results"].append(heartbeat)
         grace["remaining"] = max(0, grace["remaining"] - 1)
-        heartbeat_verify = self._heartbeat_verify_result()
-
-        if heartbeat["status"] == "fresh":
+        worker = self._safe_get_stream_status()
+        heartbeat_verify = self._heartbeat_verify_result(worker_alive=worker["worker_status"] == "alive")
+        if heartbeat_verify["ok"]:
             return self._finish_recovery_success(
                 grace["restart_result"],
                 grace["verify_result"],
                 heartbeat_verify=heartbeat_verify,
+                worker=worker,
             )
 
         # A worker can survive long enough to enter grace (slow Windows spawn)
         # and then crash on its cold open. Stop waiting for a heartbeat that will
         # never arrive: treat it as a settle-window retry, not a used attempt.
-        crashed_status = self._safe_get_stream_status()
-        if self._worker_crashed_on_start(crashed_status):
+        if self._worker_crashed_on_start(worker):
             return self._back_off_worker_cold_open(
-                base, grace["restart_result"], grace["verify_result"], crashed_status
+                base, grace["restart_result"], grace["verify_result"], worker
             )
 
         deadline = grace.get("deadline")
@@ -1807,8 +1781,7 @@ class StreamWatcher (threading.Thread):
           - worker_exitcode: int or None.
           - error: str, present when reading stream status raises.
         - ok: bool (True | False).
-          - True: restart completed and the worker was verified by PING or a
-            fresh replacement-worker heartbeat.
+          - True: a live replacement worker produced a fresh heartbeat.
           - False: reconnect failed or is waiting for the port.
         - action: str
           (port_check_failed | waiting_for_port | waiting_for_port_release |
@@ -1819,14 +1792,10 @@ class StreamWatcher (threading.Thread):
           - waiting_for_port: the expected port is absent from the OS list.
           - waiting_for_port_release: the port exists but cannot be opened.
           - restart_failed: rebuilding or starting the stream failed.
-          - waiting_for_heartbeat: PING failed after restart and the worker
-            is awaiting fresh sample data.
-          - connection_restored: restart succeeded and was verified by PING or a
-            fresh replacement-worker heartbeat.
-          - reconnect_failed_stop_stream_failed: post-restart PING failed and
-            stopping that failed restart also raised.
-          - reconnect_failed_stop_stream_completed: post-restart PING failed
-            and the restarted worker was stopped successfully.
+          - waiting_for_heartbeat: awaiting samples from the restarted worker.
+          - connection_restored: the live replacement worker has a fresh heartbeat.
+          - reconnect_failed_stop_stream_failed: verification and cleanup failed.
+          - reconnect_failed_stop_stream_completed: stopped the unverified worker.
         - failure_reason: str or None
           (port_check_failed | waiting_for_port | waiting_for_port_release |
           restart_failed | restart_completed_worker_not_response | None).
@@ -1835,7 +1804,7 @@ class StreamWatcher (threading.Thread):
           - waiting_for_port_release: the port exists but cannot be opened.
           - restart_failed: rebuilding or starting the stream failed.
           - restart_completed_worker_not_response: restart completed, but the
-            worker did not answer the verification PING.
+            worker did not produce a fresh heartbeat.
           - None: reconnect and verification succeeded.
         - restart_result: dict, present after a restart attempt.
           - ok: bool (True | False).
@@ -1857,44 +1826,9 @@ class StreamWatcher (threading.Thread):
             - error: str, present on reset failure.
           - error: str, present on failure.
           - dataflow_status: str (restart_failed), present on failure.
-        - verify_result: dict, present after restart verification.
-          - ok: bool (True | False).
-            - True: the control command completed and returned a response.
-            - False: validation, worker state, timeout, or I/O failed.
-          - poll_status: str
-            (queue_roundtrip_ok | direct_roundtrip_ok |
-            queue_roundtrip_timeout | direct_roundtrip_timeout |
-            roundtrip_error | worker_dead | worker_missing | detached |
-            invalid_stream_index).
-            - queue_roundtrip_ok: the worker-owned queue path succeeded.
-            - direct_roundtrip_ok: the main-process direct path succeeded.
-            - queue_roundtrip_timeout: the worker-owned queue path timed out.
-            - direct_roundtrip_timeout: the direct path timed out.
-            - roundtrip_error: the attempted command raised a non-timeout
-              exception.
-            - worker_dead: the worker process exists but has exited.
-            - worker_missing: no worker process object exists.
-            - detached: no DataFlow is attached.
-            - invalid_stream_index: stream_index is outside the snapshot.
-          - stream_index: int.
-          - source_class: str, when stream status is available.
-          - sink_classes: list[str], when stream status is available.
-          - worker_status: str (alive | dead | missing), when available.
-            - alive: the worker process exists and is running.
-            - dead: the worker process exists but has exited.
-            - missing: no worker process object exists.
-          - worker_pid: int or None, when stream status is available.
-          - worker_exitcode: int or None, when stream status is available.
-          - routed_through_queue: bool (True | False), when attempted.
-            - True: the worker owns the port, so the command uses its queue.
-            - False: the main process owns the port, so the command is direct.
-          - port_open_in_main: bool (True | False), when attempted.
-            - True: the main-process source object has an open port.
-            - False: the main-process source object does not have an open port.
-          - elapsed_sec: float, present on success.
-          - response_type: str, present on success.
-          - response_command_number: int or None, present on success.
-          - error: str, present on failure.
+        - verify_result: the control poll is skipped during automatic recovery
+          (poll_status="skipped", ok=None).
+        - heartbeat_verify: heartbeat checks, remaining attempts and results.
         - error: str, present when port checking or stream stopping raises.
         """
         m = self._monitor
@@ -2021,36 +1955,16 @@ class StreamWatcher (threading.Thread):
                     "recovery_attempt": self._recovery_attempt(),
                 }
 
-            # Native opening can outlast PING while the worker is still starting.
+            # A command reply cannot establish that acquisition resumed.
             verification_started_at = time.monotonic()
-            self._publish_recovery_progress("waiting_for_ping", base, ping_status="pending")
-            verify_result = m.poll_stream_queue_roundtrip(
-                stream_index=self.stream_index,
-                cmd="PING",
-                timeout_sec=self._timeout_sec,
-            )
-            self._set_recovery_progress(
-                "recovery_verified" if verify_result["ok"] else "waiting_for_data",
-                ping_status="passed" if verify_result["ok"] else "failed",
-                verification="ping" if verify_result["ok"] else None,
-                error=verify_result.get("error"), clear_error=bool(verify_result["ok"]),
-            )
-            if verify_result["ok"]:#If the worker responsed
-                return self._finish_recovery_success(
-                    restart_result,
-                    verify_result,
-                )
+            self._set_recovery_progress("waiting_for_data", ping_status="skipped", clear_error=True)
+            verify_result = {"ok": None, "poll_status": "skipped", "stream_index": self.stream_index}
 
-            # restart_one_stream reports ok the instant worker.start() returns --
-            # it does NOT prove the worker survived opening the port. If the fresh
-            # worker has already died (crashed on its cold open during the port /
-            # replug settle window), that is "device not ready yet", not a used
-            # recovery attempt. Refund the budget and keep polling instead of
-            # entering the heartbeat grace and draining toward needs_action.
-            crashed_status = self._safe_get_stream_status()
-            if self._worker_crashed_on_start(crashed_status):
+            # A worker can exit immediately if the port is still settling.
+            worker = self._safe_get_stream_status()
+            if self._worker_crashed_on_start(worker):
                 return self._back_off_worker_cold_open(
-                    base, restart_result, verify_result, crashed_status
+                    base, restart_result, verify_result, worker
                 )
 
             response_grace_checks = self._response_grace_check_count()
@@ -2071,6 +1985,7 @@ class StreamWatcher (threading.Thread):
                 "ok": False,
                 "action": "waiting_for_heartbeat",
                 "failure_reason": "waiting_for_heartbeat",
+                "stream_status": worker,
                 "restart_result": restart_result,
                 "verify_result": verify_result,
                 "heartbeat_verify": self._heartbeat_verify_result(),
@@ -2295,14 +2210,10 @@ class StreamWatcher (threading.Thread):
             - waiting_for_port: the expected port is absent from the OS list.
             - waiting_for_port_release: the port exists but cannot be opened.
             - restart_failed: rebuilding or starting the stream failed.
-            - waiting_for_heartbeat: PING failed after restart and the worker
-              is awaiting fresh sample data.
-            - connection_restored: restart succeeded and was verified by PING or a
-              fresh replacement-worker heartbeat.
-            - reconnect_failed_stop_stream_failed: post-restart PING failed
-              and stopping that failed restart also raised.
-            - reconnect_failed_stop_stream_completed: post-restart PING failed
-              and the restarted worker was stopped successfully.
+            - waiting_for_heartbeat: awaiting samples from the restarted worker.
+            - connection_restored: the live replacement worker has a fresh heartbeat.
+            - reconnect_failed_stop_stream_failed: verification and cleanup failed.
+            - reconnect_failed_stop_stream_completed: stopped the unverified worker.
           - detail: dict or None. Non-duplicated action-result fields.
         - signals: dict.
           - worker: dict.
@@ -2395,8 +2306,6 @@ class StreamWatcher (threading.Thread):
                 "rule": "connection_restored",
                 "summary": "Connection restored; recording real samples again.",
             }
-            if heartbeat.get("status") != "fresh":
-                assessment["summary"] = "Worker responded to PING; waiting for real samples."
 
         if action_result.get("initiating_failure_reason") in {"cleanup_failed", "port_release_timeout"}:
             assessment["summary"] = action_result.get("error") or assessment["summary"]

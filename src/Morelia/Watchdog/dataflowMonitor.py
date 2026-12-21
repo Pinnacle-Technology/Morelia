@@ -991,6 +991,8 @@ class DataFlowMonitor:
                 if not reset_result.get("ok"):
                     raise RuntimeError(f"Device reset failed: {reset_result.get('error', 'unknown error')}")
                 heartbeat_reset = self._clear_stream_heartbeat_unlocked(stream_index)
+                if not heartbeat_reset["ok"]:
+                    raise RuntimeError(f"Could not clear previous heartbeat: {heartbeat_reset['reason']}")
                 result = self._start_stream_unlocked(stream_index)
                 if isinstance(result, dict):
                     result["reset_result"] = reset_result
