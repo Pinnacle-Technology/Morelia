@@ -13,7 +13,6 @@ from Morelia.Stream.data_flow import DataFlow
 import logging
 import math
 import time
-import multiprocessing as mp
 import threading
 import uuid
 
@@ -507,12 +506,6 @@ class Watchdog:
             try: self.dataflow_monitor.close()      # shuts the status Manager
             except Exception: pass
             self._cleanup_sources()
-        for child in mp.active_children():           # backstop (unchanged)
-            try: child.terminate()
-            except Exception: pass
-        for child in mp.active_children():
-            try: child.join(timeout=2.0)
-            except Exception: pass
 
     def stream_command(self, stream_index=None, command: str = None, *, requested_by:str, blocking:bool = False ):
         """
