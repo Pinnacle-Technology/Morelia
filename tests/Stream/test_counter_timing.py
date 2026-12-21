@@ -4,7 +4,7 @@ import math
 import unittest
 from multiprocessing import Event
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import reactivex as rx
 
@@ -14,48 +14,7 @@ from Morelia.Stream.device_layout import resolve_layout
 from Morelia.Stream.source import _timestamp_8206_batches
 from Morelia.Stream.source import get_data
 from Morelia.Stream.timing import timestamp_with_counters, MissingDataPacket
-
-
-def pod(cls, rate=1000):
-    device = MagicMock(spec=cls)
-    device.sample_rate = rate
-    device.channel_labels = ("A", "B", "C", "D")
-    return device
-
-
-def packet(counter, batched=False):
-    return SimpleNamespace(packet_counter=counter, ch0=1, ch1=2, ch2=3, ch3=4,
-                           ext0=0, ext1=1, ttl1=0, ttl2=1, ttl3=0, ttl4=1,
-                           ch5=[1] * 40, ch6=[2] * 40, ch7=[3] * 40)
-
-
-def replay(device, counters, arrivals=None, wall_jump=0, operator=None, prime_hr=True):
-    batched = isinstance(device, Pod8274D)
-    rate = device.sample_rate
-    if arrivals is None:
-        arrivals = [round(i * (40 if batched else 1) * 1e9 / rate) for i in range(len(counters))]
-    # Gap tests exercise an already-confirmed HR counter. Probe behavior has
-    # separate tests using prime_hr=False.
-    prefix = 0
-    if isinstance(device, Pod8206HR) and prime_hr:
-        prefix = 201
-        first = counters[0]
-        counters = [(first - prefix + i) % 256 for i in range(prefix)] + list(counters)
-        arrivals = [arrivals[0] - round((prefix - i) * 1e9 / rate) for i in range(prefix)] + list(arrivals)
-    clock = SimpleNamespace(mono=0, wall=1_800_000_000_000_000_000)
-    result, errors = [], []
-    def emit(observer, scheduler=None):
-        for i, (counter, arrival) in enumerate(zip(counters, arrivals)):
-            clock.mono = arrival
-            clock.wall = 1_800_000_000_000_000_000 + arrival + (wall_jump if i else 0)
-            observer.on_next(packet(counter, batched))
-        observer.on_completed()
-    with patch("Morelia.Stream.timing.time.perf_counter_ns", side_effect=lambda: clock.mono), \
-         patch("Morelia.Stream.timing.time.time_ns", side_effect=lambda: clock.wall):
-        rx.create(emit).pipe(operator or timestamp_with_counters(device)).subscribe(result.append, errors.append)
-    if errors:
-        raise errors[0]
-    return result[prefix:]
+from tests.Stream.missing_data_replay import pod, replay
 
 
 class CounterTimingTests(unittest.TestCase):
