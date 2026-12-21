@@ -23,28 +23,13 @@ from contextlib import ExitStack
 from Morelia.Devices import Pod8206, Pod8206HR, AcquisitionDevice
 
 from Morelia.packet import ControlPacket
-from Morelia.Stream.timing import COUNTER_DEVICES, timestamp_with_counters
+from Morelia.Stream.timing import COUNTER_DEVICES, MissingSample, timestamp_with_counters
 
 import reactivex as rx
 from reactivex import operators as ops
 from reactivex.operators import do_action
 
 _log = logging.getLogger(__name__)
-
-
-class MissingSample:
-    """Insert fill-in blank sample during source disconnect
-    """
-
-    is_missing_sample = True
-
-    def __getattr__(self, name):
-        # Legacy 8274 sinks iterate these packet fields; the other POD sinks
-        # read scalar channel attributes. One marker always represents one
-        # sample, regardless of device packet shape.
-        if name in {"ch5", "ch6", "ch7"}:
-            return (float("nan"),)
-        return float("nan")
 
 
 def _source_identity(pod) -> str:

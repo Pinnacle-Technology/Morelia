@@ -7,6 +7,7 @@ unknown. Legacy 8206 deliberately uses a separate, assigned-rate path.
 """
 
 from collections import Counter
+from enum import Enum
 import logging
 import math
 import time
@@ -64,6 +65,11 @@ class _CounterDiagnostics:
                   self.backfilled, extra={"counter_resyncs": self.resyncs})
 
 
+class MissingReason(Enum):
+    PACKET_LOSS = "packet_loss"
+    DEVICE_DISCONNECT = "device_disconnect"
+
+
 class MissingDataPacket(DataPacket):
     """Synthetic missing positions, including unknown EXT/TTL state.
 
@@ -71,6 +77,7 @@ class MissingDataPacket(DataPacket):
     """
 
     is_missing = True
+    reason = MissingReason.PACKET_LOSS
 
     def __init__(self, sample_count, packet_counter, batched):
         super().__init__(b"")
@@ -82,6 +89,16 @@ class MissingDataPacket(DataPacket):
         if batched:
             for name in ("ch5", "ch6", "ch7"):
                 setattr(self, name, (math.nan,) * sample_count)
+
+
+class MissingSample(MissingDataPacket):
+    """One disconnected sample, with no inferred hardware counter."""
+
+    is_missing_sample = True  # Preserve opt-in dispatch and blank CSV cells.
+    reason = MissingReason.DEVICE_DISCONNECT
+
+    def __init__(self):
+        super().__init__(sample_count=1, packet_counter=None, batched=True)
 
 
 def timestamp_with_counters(pod):
@@ -211,6 +228,8 @@ def timestamp_with_counters(pod):
                 for offset in range(missing):
                     gap = MissingDataPacket(samples_per_packet,
                                             (last_counter + offset + 1) % modulus, batched)
+                    if batched and getattr(pod, "_is_hr", False):
+                        gap.channels = (gap.ch5,) * pod._number_channels
                     gap.sample_period_ns = period
                     observer.on_next((next_timestamp, gap))
                     next_timestamp += samples_per_packet * period
