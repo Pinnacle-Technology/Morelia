@@ -46,7 +46,7 @@ class HealthSink(SinkInterface):
         return False
 
     def flush(self, timestamp: int, packet) -> None:
-        if getattr(packet, "is_missing_sample", False) or getattr(packet, "is_missing", False):
+        if getattr(packet, "is_missing", False):
             return
         # timestamp is the stream's nanosecond sample clock; last_data_time
         # uses wall time instead so the monitor can compare against now.

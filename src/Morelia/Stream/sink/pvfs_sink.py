@@ -37,6 +37,7 @@ except ImportError:
 
 from Morelia.Stream.sink import SinkInterface
 from Morelia.Stream.device_layout import resolve_layout
+from Morelia.Stream.timing import is_disconnect_sample
 from Morelia.packet.data import DataPacket
 from Morelia.Devices import Pod8401HR, AcquisitionDevice, Preamp
 
@@ -317,7 +318,7 @@ class PvfsSink(SinkInterface):
         return False
 
     def flush(self, timestamp: int, packet: DataPacket) -> None:
-        if getattr(packet, "is_missing_sample", False):
+        if is_disconnect_sample(packet):
             # Gap marker from the source: keep the sample grid with NaN values.
             rows = [(timestamp, (float("nan"),) * len(self._channels))]
         else:

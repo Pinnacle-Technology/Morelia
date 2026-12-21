@@ -8,7 +8,7 @@ from unittest.mock import Mock, patch
 import pytest
 
 from Morelia.Stream.data_flow import DataFlow
-from Morelia.Stream.timing import MissingSample
+from Morelia.Stream.timing import MissingDataPacket
 from Morelia.Watchdog.dataflowMonitor import DataFlowMonitor
 from Morelia.Watchdog.watchdog import StreamWatcher
 from tests.mocks.device.pod_8206HR.MockPodDevice_8206HR import MockPod8206HR
@@ -165,7 +165,7 @@ class TestHighRateStream:
         assert tick()["action"] == "waiting_for_heartbeat"
         assert stream.flow._network[0][0].sample_rate == stream.rate
         sink = stream.monitor._find_health_sink(0)
-        sink.flush(round(stream.clock.now * 1e9), MissingSample())
+        sink.flush(round(stream.clock.now * 1e9), MissingDataPacket.for_disconnect())
         assert tick()["action"] == "waiting_for_heartbeat"
         stream.sample()
         restored = tick()

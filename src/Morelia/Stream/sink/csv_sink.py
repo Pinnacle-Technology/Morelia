@@ -15,6 +15,7 @@ except ImportError:
 
 from Morelia.Stream.sink import SinkInterface
 from Morelia.Stream.device_layout import resolve_layout
+from Morelia.Stream.timing import is_disconnect_sample
 from Morelia.Devices import AcquisitionDevice
 from Morelia.packet.data import DataPacket
 
@@ -58,7 +59,7 @@ class CSVSink(SinkInterface):
         """
         :meta private:
         """
-        if getattr(packet, "is_missing_sample", False):
+        if is_disconnect_sample(packet):
             # Gap marker from the source: one blank row keeps the timeline honest.
             self._csv_writer.writerow((timestamp,) + (None,) * len(self._layout.channel_names))
             return

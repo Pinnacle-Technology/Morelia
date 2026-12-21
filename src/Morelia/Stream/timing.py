@@ -73,14 +73,16 @@ class MissingReason(Enum):
 class MissingDataPacket(DataPacket):
     """Synthetic missing positions, including unknown EXT/TTL state.
 
-    This is a stream-only packet, not a fabricated device wire packet.
+    Packet loss retains the inferred hardware counter and batch size.
+    A disconnect fills one sample at a time without inventing a counter.
     """
 
     is_missing = True
-    reason = MissingReason.PACKET_LOSS
 
-    def __init__(self, sample_count, packet_counter, batched):
+    def __init__(self, sample_count: int, packet_counter: int | None, batched: bool,
+                 *, reason: MissingReason = MissingReason.PACKET_LOSS):
         super().__init__(b"")
+        self.reason = reason
         self.sample_count = sample_count
         self.packet_counter = packet_counter
         for name in ("ch0", "ch1", "ch2", "ch3", "ext0", "ext1",
@@ -90,15 +92,15 @@ class MissingDataPacket(DataPacket):
             for name in ("ch5", "ch6", "ch7"):
                 setattr(self, name, (math.nan,) * sample_count)
 
+    @classmethod
+    def for_disconnect(cls):
+        # Legacy 8274 sinks expect iterable channels even for one sample.
+        return cls(sample_count=1, packet_counter=None, batched=True,
+                   reason=MissingReason.DEVICE_DISCONNECT)
 
-class MissingSample(MissingDataPacket):
-    """One disconnected sample, with no inferred hardware counter."""
 
-    is_missing_sample = True  # Preserve opt-in dispatch and blank CSV cells.
-    reason = MissingReason.DEVICE_DISCONNECT
-
-    def __init__(self):
-        super().__init__(sample_count=1, packet_counter=None, batched=True)
+def is_disconnect_sample(packet) -> bool:
+    return isinstance(packet, MissingDataPacket) and packet.reason is MissingReason.DEVICE_DISCONNECT
 
 
 def timestamp_with_counters(pod):
@@ -143,7 +145,7 @@ def timestamp_with_counters(pod):
                 nonlocal next_timestamp, period
                 nonlocal window_start, window_samples
                 nonlocal bad_jumps
-                if isinstance(packet, MissingSample):
+                if is_disconnect_sample(packet):
                     # The source already filled this time. Use the next real
                     # packet as a new baseline, even if its counter continued.
                     last_counter = None

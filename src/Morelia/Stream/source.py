@@ -23,7 +23,9 @@ from contextlib import ExitStack
 from Morelia.Devices import Pod8206, Pod8206HR, AcquisitionDevice
 
 from Morelia.packet import ControlPacket
-from Morelia.Stream.timing import COUNTER_DEVICES, MissingSample, timestamp_with_counters
+from Morelia.Stream.timing import (
+    COUNTER_DEVICES, MissingDataPacket, is_disconnect_sample, timestamp_with_counters,
+)
 
 import reactivex as rx
 from reactivex import operators as ops
@@ -226,14 +228,11 @@ class _SinkDispatch:
             self.success_count += 1
 
     def _skip_missing_sample(self, args) -> bool:
-        """Return whether this sink cannot represent the missing-sample marker."""
+        """Only disconnect samples require explicit sink opt-in."""
         if not isinstance(args, (tuple, list)) or len(args) < 2:
             return False
         packet = args[1]
-        return bool(
-            isinstance(packet, MissingSample)
-            and not getattr(self.sink, "supports_missing_samples", False)
-        )
+        return is_disconnect_sample(packet) and not getattr(self.sink, "supports_missing_samples", False)
 
     def _handle_write_error(self, exc: BaseException) -> None:
         """Disable this sink and report its first write failure.
@@ -353,7 +352,7 @@ def _timestamp_via_adjusted_sample_rate(starting_sample_rate: int):
             observer.packet_count = 0
             
             def on_next(value):
-                if isinstance(value, MissingSample):
+                if is_disconnect_sample(value):
                     observer.last_timestamp += round(1e9 / observer.sample_rate)
                     observer.packet_count += 1
                     observer.on_next((observer.last_timestamp, value))
@@ -453,7 +452,7 @@ def _stream_from_pod_device(
             if expected <= missing_samples_emitted:
                 return
             for _ in range(expected - missing_samples_emitted):
-                observer.on_next(MissingSample())
+                observer.on_next(MissingDataPacket.for_disconnect())
             missing_samples_emitted = expected
 
         _log.debug("Starting stream, waiting for first data packet")

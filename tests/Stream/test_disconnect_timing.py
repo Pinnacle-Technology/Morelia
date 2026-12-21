@@ -14,11 +14,7 @@ MS = 1_000_000
 
 
 def missing_positions(rows):
-    # Recognize the current one-sample marker as well as batched gaps. The
-    # class contract has its own tests, independent of the number of positions.
-    return sum(p.sample_count if isinstance(p, MissingDataPacket) else 1
-               for _, p in rows if getattr(p, "is_missing_sample", False)
-               or isinstance(p, MissingDataPacket))
+    return sum(p.sample_count for _, p in rows if isinstance(p, MissingDataPacket))
 
 
 @pytest.mark.parametrize(("model", "rate"), [

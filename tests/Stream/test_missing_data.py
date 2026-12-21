@@ -1,4 +1,4 @@
-"""Existing counter behavior and the proposed unified missing-packet contract."""
+"""Packet loss and disconnects share one packet type with distinct reasons."""
 
 import math
 
@@ -6,7 +6,7 @@ import pytest
 
 from Morelia.Devices import Pod8206HR, Pod8274D
 from Morelia.Stream.device_layout import resolve_layout
-from Morelia.Stream.timing import MissingDataPacket
+from Morelia.Stream.timing import MissingDataPacket, MissingReason
 from tests.Stream.missing_data_replay import pod, replay, run_stream, sample
 
 
@@ -29,20 +29,24 @@ def test_counter_gaps_only_fill_missing_positions(counters, expected):
 def test_packet_loss_reason_preserves_the_inferred_counter():
     rows = replay(pod(Pod8206HR), [100, 102])
     gap = rows[1][1]
+    assert type(gap) is MissingDataPacket
+    assert gap.is_missing
     assert gap.packet_counter == 101
     assert gap.sample_count == 1
-    assert gap.reason.value == "packet_loss"
+    assert gap.reason is MissingReason.PACKET_LOSS
 
 
 def test_disconnect_has_the_same_type_and_no_invented_counter():
     record, _ = run_stream([(0, sample(1)), (200_000_000, TimeoutError())])
     gaps = [p for _, p in record.rows[1:]]
-    assert gaps
+    assert len(gaps) == 200
     for gap in gaps:
-        assert isinstance(gap, MissingDataPacket)
+        assert type(gap) is MissingDataPacket
         assert gap.is_missing and gap.packet_counter is None
-        assert gap.reason.value == "device_disconnect"
-    assert sum(gap.sample_count for gap in gaps) == 200
+        assert gap.reason is MissingReason.DEVICE_DISCONNECT
+        assert gap.sample_count == 1
+        for channel in (gap.ch5, gap.ch6, gap.ch7):
+            assert len(channel) == 1 and math.isnan(channel[0])
 
 
 @pytest.mark.parametrize("hr", [False, True], ids=["8274D", "8274D-HR"])
