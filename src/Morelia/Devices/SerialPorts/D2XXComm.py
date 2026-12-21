@@ -19,6 +19,8 @@ import platform
 import time
 from typing import Optional
 
+from Morelia.Devices.SerialPorts.d2xx_helpers import _device_info_detail
+
 # Try ftd2xx first (better for Windows with official FTDI drivers)
 try:
     import ftd2xx as ftd
@@ -218,7 +220,7 @@ class D2XXPortIO:
                     port_id_str = str(port_id)
                     opened = False
                     for i in range(num_devices):
-                        info = ftd.getDeviceInfoDetail(i)
+                        info = _device_info_detail(ftd, i)
                         # getDeviceInfoDetail may return dict or tuple; handle both
                         if isinstance(info, dict):
                             dev_serial = info.get('serial', '')

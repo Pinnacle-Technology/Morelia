@@ -98,6 +98,18 @@ def test_partial_frame_survives_timeout_at_every_split(raw):
         assert (pod.stream_reads, pod.stream_bytes, pod.stream_discarded_bytes) == (3, len(raw), 0)
 
 
+def test_reconnect_drops_partial_hs_frame_before_new_stream():
+    pod, driver = device(frame(0xBB)[:9])
+    with pytest.raises(TimeoutError):
+        pod.read_pod_packet_streaming()
+    pod.write_read = Mock(return_value=SimpleNamespace(payload=(2000,)))
+    pod._prepare_stream_reconnect(2000)
+    fresh = frame(0xB3)
+    driver.data.extend(fresh)
+    assert pod.read_pod_packet_streaming().raw_packet == fresh
+    assert pod.stream_discarded_bytes == 0
+
+
 @pytest.mark.parametrize("tail,error", [(b"ZZ\x03", "checksum"), (b"00\x04", "terminator")])
 def test_damaged_packet_retains_following_frame(tail, error):
     bad = frame(0xBB)[:-3] + tail

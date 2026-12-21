@@ -21,6 +21,15 @@ except ImportError:
 D2XX_AVAILABLE = FTD2XX_AVAILABLE or PYLIBFTDI_AVAILABLE
 
 
+def _device_info_detail(binding, index):
+    """Read the inventory already refreshed by createDeviceInfoList()."""
+    try:
+        return binding.getDeviceInfoDetail(index, update=False)
+    except TypeError:
+        # Older ftd2xx bindings accept only the device index.
+        return binding.getDeviceInfoDetail(index)
+
+
 def list_d2xx_devices():
     """
     List all available FTDI D2XX devices.
@@ -50,7 +59,7 @@ def list_d2xx_devices():
             for idx in range(num_devices):
                 try:
                     # getDeviceInfoDetail returns a tuple or dict depending on version
-                    info = ftd.getDeviceInfoDetail(idx)
+                    info = _device_info_detail(ftd, idx)
                     if isinstance(info, dict):
                         devices.append({
                             'index': idx,

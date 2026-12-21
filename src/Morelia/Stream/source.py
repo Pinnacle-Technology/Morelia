@@ -433,15 +433,17 @@ def _stream_from_pod_device(
         last_error_emitted_at = 0.0
         last_read_error = None
         disconnected = False
+        restart_sent = False
         missing_samples_emitted = 0
-        last_reopen_attempt_at = 0.0
+        last_reopen_attempt_at = None
         recovery_window_expired = False
         recovery_window_sec = getattr(pod, "_source_recovery_window_sec", None)
         recovery_enabled = (
             isinstance(recovery_window_sec, (int, float))
             and recovery_window_sec > 0
         )
-        sample_rate = float(getattr(pod, "sample_rate", 0) or 0)
+        sample_rate = getattr(pod, "sample_rate", 0) or 0
+        recovery_window_ns = recovery_window_sec * 1e9 if recovery_enabled else 0
 
         def emit_missing_samples(elapsed_ns: int, received_samples: int = 0) -> None:
             """Emit placeholders for samples expected since the disconnect began."""
@@ -455,6 +457,25 @@ def _stream_from_pod_device(
             for _ in range(expected - missing_samples_emitted):
                 observer.on_next(MissingDataPacket.for_disconnect())
             missing_samples_emitted = expected
+
+        def recovery_expired() -> bool:
+            if not disconnected:
+                return False
+            elapsed_ns = time.perf_counter_ns() - last_real_sample_ns
+            if elapsed_ns < recovery_window_ns:
+                return False
+            emit_missing_samples(elapsed_ns)
+            _emit_source_status(on_source_error, {
+                "source_id": source_id,
+                "source_port": source_port,
+                "failure_kind": "source_read",
+                "exception_type": type(last_read_error).__name__,
+                "message": _bounded_error_message(last_read_error, max_error_message_chars),
+                "state": "recovery_window_expired",
+                "consecutive_failures": consecutive_failures,
+                "timestamp_ns": time.time_ns(),
+            })
+            return True
 
         _log.debug("Starting stream, waiting for first data packet")
         try:
@@ -511,7 +532,6 @@ def _stream_from_pod_device(
                         consecutive_failures += 1
                         last_read_error = e
                         now = time.monotonic()
-                        elapsed_ns = time.perf_counter_ns() - last_real_sample_ns
                         # A positive recovery window enables reconnect handling.
                         # Without one, read failures continue through the normal retry loop.
                         port_present = (
@@ -521,23 +541,10 @@ def _stream_from_pod_device(
                         )
                         if port_present is False:
                             disconnected = True
+                            restart_sent = False
                         if disconnected:
                             # Read errors can arrive before the polling timeout.
-                            emit_missing_samples(elapsed_ns)
-                        if (
-                            disconnected
-                            and now - last_reopen_attempt_at >= 0.5
-                            and port_present is True
-                        ):
-                            last_reopen_attempt_at = now
-                            try:
-                                pod.close_port()
-                                pod.open_port()
-                                pod.write_packet("STREAM", 1)
-                            except Exception:
-                                # A reconnected port may be listed before the OS
-                                # allows it to open. Keep filling the gap and retry.
-                                pass
+                            emit_missing_samples(time.perf_counter_ns() - last_real_sample_ns)
                         if (
                             consecutive_failures == 1
                             or now - last_error_emitted_at
@@ -557,23 +564,36 @@ def _stream_from_pod_device(
                                 },
                             )
                             last_error_emitted_at = now
-                        if disconnected and elapsed_ns >= recovery_window_sec * 1e9:
-                            _emit_source_status(
-                                on_source_error,
-                                {
-                                    "source_id": source_id,
-                                    "source_port": source_port,
-                                    "failure_kind": "source_read",
-                                    "exception_type": type(e).__name__,
-                                    "message": _bounded_error_message(e, max_error_message_chars),
-                                    "state": "recovery_window_expired",
-                                    "consecutive_failures": consecutive_failures,
-                                    "timestamp_ns": time.time_ns(),
-                                },
-                            )
+                        if recovery_expired():
                             recovery_window_expired = True
                             break
+                        if (disconnected and not restart_sent and port_present is True
+                                and not manual_stop_event.is_set()
+                                and (last_reopen_attempt_at is None or now - last_reopen_attempt_at >= 0.5)):
+                            last_reopen_attempt_at = now
+                            try:
+                                pod.close_port()
+                                pod.open_port()
+                            except Exception:
+                                # A listed port may not be ready to open yet.
+                                _log.debug("Port reopen failed, will retry", exc_info=True)
+                                continue
+                            # Never consume data or issue STREAM 1 on an unverified
+                            # port. Verification failures follow the source error path.
+                            pod._prepare_stream_reconnect(sample_rate)
+                            if recovery_expired():
+                                recovery_window_expired = True
+                                break
+                            if manual_stop_event.is_set() or time.perf_counter() - stream_start_time >= duration:
+                                break
+                            pod.write_packet("STREAM", 1)
+                            # An ACK or a delayed first frame must not cause a
+                            # second restart while this port is still present.
+                            restart_sent = True
                         continue
+                    if recovery_expired():
+                        recovery_window_expired = True
+                        break
                     if isinstance(packet, ControlPacket):
                         observer.on_next(packet)
                         continue
@@ -604,6 +624,8 @@ def _stream_from_pod_device(
                         consecutive_failures = 0
                         last_read_error = None
                         disconnected = False
+                        restart_sent = False
+                        last_reopen_attempt_at = None
                         missing_samples_emitted = 0
                     last_data_time = time.perf_counter()
                     packets += 1

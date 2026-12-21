@@ -1,12 +1,17 @@
 """Hardware-free coverage of the FTDI queue and 8401HR stream framing."""
 
-from unittest.mock import Mock
+from threading import Event
+from types import SimpleNamespace
+from unittest.mock import Mock, call
 
 import pytest
 
 from Morelia.Devices import Pod8401HR
 from Morelia.Devices.SerialPorts.D2XXComm import D2XXPortIO
 from Morelia.packet import ControlPacket
+from Morelia.Stream import source
+from Morelia.Stream.timing import MissingDataPacket
+from tests.Stream.missing_data_replay import Clock
 from tests.mocks.packet.MockControlPacket import MockControlPacket
 from tests.mocks.packet.data.MockDataPacket8401HR import MockDataPacket8401HR
 
@@ -93,3 +98,47 @@ def test_restart_discards_previous_fragment():
     pod.write_packet = Mock()
     pod.__enter__()
     assert pod.read_pod_packet_streaming() == frame(2)
+
+
+@pytest.mark.parametrize("split", range(1, 31))
+def test_usb_reopen_discards_only_the_previous_session_fragment(monkeypatch, split):
+    # Reproduce the actual read loop. In the bench failure 21 of 31 bytes
+    # remained in Python after the FTDI handle was closed.
+    pod, driver = device(frame(1)[:split])
+    pod._sample_rate = (2000,)
+    pod._source_recovery_window_sec = 3
+    pod._port_value = pod._device_name = "FT123"
+    pod.open_port = Mock()
+    pod.close_port = Mock()
+    pod.read_pod_packet = Mock(side_effect=TimeoutError)
+    pod.write_read = Mock(return_value=SimpleNamespace(payload=(2000,)))
+    fresh = frame(2)
+    clock, stop = Clock(), Event()
+    clock.ns = 1_000_000_000
+    monkeypatch.setattr(source, "time", clock)
+
+    def present(*args):
+        clock.ns += 550_000_000
+        return clock.ns >= 2_000_000_000
+
+    def write(cmd, payload):
+        if cmd == "STREAM" and payload == 1 and pod.open_port.called:
+            driver.data.extend(fresh)
+
+    monkeypatch.setattr(source, "_source_port_is_present", present)
+    pod.write_packet = Mock(side_effect=write)
+    received = []
+
+    def accept(packet):
+        if not isinstance(packet, MissingDataPacket):
+            received.append(packet)
+            stop.set()
+
+    observer = Mock()
+    observer.on_next.side_effect = accept
+    source._stream_from_pod_device(pod, 5, stop, on_source_error=Mock())(observer, None)
+    assert received == [fresh]
+    assert pod.stream_discarded_bytes == 0
+    pod.open_port.assert_called_once_with()
+    assert pod.write_packet.call_args_list == [
+        call("STREAM", 1), call("STREAM", 1), call("STREAM", 0)]

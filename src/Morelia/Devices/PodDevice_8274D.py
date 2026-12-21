@@ -444,18 +444,27 @@ class Pod8274D(AcquisitionDevice) :
                 # Not a valid 8274D data packet; ignore and keep reading.
                 continue
 
+    def _prepare_stream_reconnect(self, expected_rate: int) -> None:
+        if self._transmitter_name:
+            # A power-cycled USB receiver must re-establish its radio link.
+            # Suppress connect_to_device's optional write until we read the rate.
+            self._sample_rate = None
+            self.connect_to_device(self._transmitter_name, self._scan_timeout_sec)
+        super()._prepare_stream_reconnect(expected_rate)
+
     @property
     def sample_rate(self) -> int:
         """Currently set sample rate."""
         if self._sample_rate is None:
             self.flush_port()
             self.write_packet('GET SAMPLE RATE')
-            r1 = self.read_pod_packet() # Returns the packet for the command
-            r2 = self.read_pod_packet() # Returns the packet contianing the sample rate index value
+            r1 = self.read_pod_packet()
+            r2 = self.read_pod_packet()
+            if (r1.command_number, r2.command_number) != (208, 209):
+                raise RuntimeError("Unexpected 8274D sample rate response")
             sample_rate_index = r2.payload[0]
             self._sample_rate = sample_rate_index * 8 if self._is_hr else self._SAMPLE_RATE_INDEX[sample_rate_index]
         return self._sample_rate
-        # return r
 
     def _valid_sample_rates(self) -> tuple[int, ...]:
         if self._is_hr:

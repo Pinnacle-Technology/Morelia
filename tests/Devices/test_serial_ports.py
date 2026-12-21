@@ -36,3 +36,27 @@ def test_libftdi_inventory_accepts_text_and_byte_descriptors(monkeypatch, serial
     assert d2xx_helpers.find_d2xx_device_by_serial("FT123") == {
         "index": 0, "serial": "FT123", "description": "POD", "manufacturer": "FTDI",
     }
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_d2xx_scan_reuses_one_inventory_and_accepts_older_bindings(monkeypatch, legacy):
+    refreshes = []
+
+    def refresh():
+        refreshes.append(1)
+        return 8
+
+    def detail(index, update=True):
+        if update:
+            refresh()
+        return {"serial": f"FT{index}".encode()}
+
+    binding = SimpleNamespace(createDeviceInfoList=refresh,
+                              getDeviceInfoDetail=(lambda i: detail(i, False)) if legacy else detail)
+    monkeypatch.setattr(d2xx_helpers, "ftd", binding)
+    monkeypatch.setattr(d2xx_helpers, "D2XX_AVAILABLE", True)
+    monkeypatch.setattr(d2xx_helpers, "FTD2XX_AVAILABLE", True)
+    monkeypatch.setattr(d2xx_helpers, "PYLIBFTDI_AVAILABLE", False)
+    entries = d2xx_helpers.list_d2xx_devices()
+    assert [d["serial"] for d in entries] == [f"FT{i}".encode() for i in range(8)]
+    assert len(refreshes) == 1
