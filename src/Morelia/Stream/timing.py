@@ -131,7 +131,8 @@ def timestamp_with_counters(pod):
             bad_jumps = 0
             last_counter = None
             last_arrival = None
-            epoch_anchor = monotonic_anchor = None
+            monotonic_anchor = time.perf_counter_ns()
+            epoch_anchor = time.time_ns()
             next_timestamp = None
             period = round(1e9 / rate)
             window_start = None
@@ -139,9 +140,20 @@ def timestamp_with_counters(pod):
 
             def on_next(packet):
                 nonlocal enabled, probe_total, probe_good, last_counter, last_arrival
-                nonlocal epoch_anchor, monotonic_anchor, next_timestamp, period
+                nonlocal next_timestamp, period
                 nonlocal window_start, window_samples
                 nonlocal bad_jumps
+                if isinstance(packet, MissingSample):
+                    # The source already filled this time. Use the next real
+                    # packet as a new baseline, even if its counter continued.
+                    last_counter = None
+                    bad_jumps = 0
+                    if next_timestamp is None:
+                        next_timestamp = epoch_anchor + period
+                    packet.sample_period_ns = period
+                    observer.on_next((next_timestamp, packet))
+                    next_timestamp += packet.sample_count * period
+                    return
                 # Windows Python 3.12 monotonic_ns can tick every 15.625 ms,
                 # longer than a full 8-bit counter cycle at 20,000 sps.
                 now = time.perf_counter_ns()
@@ -151,9 +163,6 @@ def timestamp_with_counters(pod):
                     probe_examples.append(f"{counter}:{raw.hex()}")
                 if not 0 <= counter < modulus:
                     raise ValueError("Packet counter outside its device range")
-                if epoch_anchor is None:
-                    epoch_anchor = time.time_ns()
-                    monotonic_anchor = now
                 missing = 0
                 restart_window = False
                 resync = last_counter is None
