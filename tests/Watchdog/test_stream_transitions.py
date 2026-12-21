@@ -257,3 +257,124 @@ def test_unconfirmed_cleanup_blocks_restart_even_after_replug(stream):
         stream.monitor.is_stream_port_present.return_value = present
         assert tick()["action"] == "needs_action"
     stream.monitor._start_worker.assert_not_called()
+
+
+def begin_recovery(stream, **options):
+    tick = stream.watch(**options)
+    stream.flow._workers[0].exitcode = 0
+    assert tick()["action"] == "stopped_stream_waiting_for_reconnect"
+    return tick
+
+
+def test_port_inventory_error_is_retried_without_starting_a_worker(stream):
+    tick = begin_recovery(stream)
+    stream.monitor.is_stream_port_present.side_effect = [OSError("inventory unavailable"), True]
+    assert tick()["action"] == "port_check_failed"
+    stream.monitor.is_stream_port_openable.assert_not_called()
+    stream.monitor._start_worker.assert_not_called()
+    assert tick()["action"] == "waiting_for_heartbeat"
+    stream.monitor._start_worker.assert_called_once()
+
+
+def test_port_lock_during_open_does_not_spend_last_attempt(stream):
+    tick = begin_recovery(stream, budget=1)
+    stream.monitor._start_worker.side_effect = [PermissionError("access is denied"), Worker(2)]
+    assert tick()["action"] == "waiting_for_port_release"
+    stream.clock.now += 1
+    assert tick()["action"] == "waiting_for_heartbeat"
+    stream.sample()
+    assert tick()["action"] == "connection_restored"
+
+
+def test_verified_recovery_resets_budget_for_the_next_worker_failure(stream):
+    tick = stream.watch(budget=2)
+    for episode in range(2):
+        stream.flow._workers[0].exitcode = 0
+        assert tick()["action"] == "stopped_stream_waiting_for_reconnect"
+        stream.monitor._start_worker.side_effect = [
+            RuntimeError("failed to initialize"), Worker(episode + 2),
+        ]
+        assert tick()["action"] == "restart_failed"
+        assert tick()["action"] == "waiting_for_heartbeat"
+        stream.clock.now += 1
+        stream.sample()
+        assert tick()["action"] == "connection_restored"
+        assert tick()["failure_count"] == 0
+
+
+def test_absent_and_busy_port_preserve_budget_until_real_restart_attempts(stream):
+    tick = begin_recovery(stream)
+    stream.monitor.is_stream_port_present.return_value = False
+    assert tick()["action"] == "waiting_for_port"
+    stream.monitor.is_stream_port_openable.assert_not_called()
+    stream.monitor.is_stream_port_present.return_value = True
+    stream.monitor.is_stream_port_openable.return_value = False
+    assert tick()["action"] == "waiting_for_port_release"
+    stream.monitor._start_worker.assert_not_called()
+    stream.monitor.is_stream_port_openable.return_value = True
+    stream.monitor._start_worker.side_effect = ValueError("invalid configuration")
+    assert [tick()["action"] for _ in range(4)] == [
+        "restart_failed", "restart_failed", "needs_action", "needs_action",
+    ]
+    assert stream.monitor._start_worker.call_count == 3
+
+    # A new physical disconnect re-arms automatic recovery with a fresh budget.
+    stream.monitor.is_stream_port_present.return_value = False
+    assert tick()["action"] == "waiting_for_port"
+    stream.monitor.is_stream_port_present.return_value = True
+    stream.monitor._start_worker.side_effect = None
+    stream.monitor._start_worker.return_value = Worker(5)
+    assert tick()["recovery_attempt"]["current"] == 1
+    stream.sample()
+    assert tick()["action"] == "connection_restored"
+
+
+@pytest.mark.parametrize(("native", "seconds"), [(False, 15), (True, 30)])
+def test_port_release_timeout_stays_blocked_without_operator_action(stream, native, seconds):
+    tick = begin_recovery(stream, native=native)
+    stream.monitor.is_stream_port_openable.return_value = False
+    assert tick()["action"] == "waiting_for_port_release"
+    stream.clock.now = 100 + seconds - 0.001
+    assert tick()["action"] == "waiting_for_port_release"
+    stream.clock.now = 100 + seconds
+    result = tick()
+    assert result["action"] == "needs_action"
+    assert result["initiating_failure_reason"] == "port_release_timeout"
+    stream.monitor.is_stream_port_openable.return_value = True
+    assert tick()["action"] == "needs_action"
+    stream.monitor._start_worker.assert_not_called()
+
+
+@pytest.mark.parametrize(("threshold", "checks"), [(1, 1), (2, 1), (3, 2), (4, 2), (5, 3)])
+def test_serial_verification_uses_poll_count_and_stops_at_budget(stream, threshold, checks):
+    tick = begin_recovery(stream, threshold=threshold, budget=2)
+    for expected in ("reconnect_failed_stop_stream_completed", "needs_action"):
+        assert tick()["action"] == "waiting_for_heartbeat"
+        for _ in range(checks - 1):
+            stream.clock.now += 1
+            assert tick()["action"] == "waiting_for_heartbeat"
+        stream.clock.now += 1
+        assert tick()["action"] == expected
+        assert stream.flow._workers[0] is None
+    assert tick()["action"] == "needs_action"
+    assert stream.monitor._start_worker.call_count == 2
+
+
+@pytest.mark.parametrize(("startup", "deadline"), [(2, 30), (45, 45)])
+@pytest.mark.parametrize("receive_data", [True, False])
+def test_native_replacement_uses_elapsed_time_not_serial_poll_count(
+    stream, startup, deadline, receive_data
+):
+    tick = begin_recovery(stream, native=True, startup=startup)
+    assert tick()["action"] == "waiting_for_heartbeat"
+    for elapsed in (1, 2, deadline - 0.01):
+        stream.clock.now = 100 + elapsed
+        assert tick()["action"] == "waiting_for_heartbeat"
+    if receive_data:
+        stream.sample()
+        assert tick()["action"] == "connection_restored"
+        assert tick()["ok"]
+    else:
+        stream.clock.now = 100 + deadline
+        assert tick()["action"] == "reconnect_failed_stop_stream_completed"
+    stream.monitor._start_worker.assert_called_once()
