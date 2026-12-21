@@ -65,12 +65,13 @@ def _source_port_is_present(pod, source_port: str | None) -> bool | None:
             from Morelia.Devices.SerialPorts.d2xx_helpers import list_d2xx_devices
 
             for device in list_d2xx_devices():
-                identifiers = {
-                    str(device.get(key, "")).lower()
-                    for key in ("index", "serial", "description")
-                }
-                if expected in identifiers:
-                    return True
+                for key in ("index", "serial", "description"):
+                    value = device.get(key)
+                    # Windows ftd2xx can return byte strings for USB descriptors.
+                    if isinstance(value, bytes):
+                        value = value.decode("utf-8", errors="replace")
+                    if value is not None and str(value).lower() == expected:
+                        return True
             return False
 
         import serial.tools.list_ports
