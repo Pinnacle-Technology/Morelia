@@ -8,9 +8,11 @@ from unittest.mock import Mock, patch
 import pytest
 
 from Morelia.Stream.data_flow import DataFlow
+from Morelia.Stream.timing import MissingSample
 from Morelia.Watchdog.dataflowMonitor import DataFlowMonitor
 from Morelia.Watchdog.watchdog import StreamWatcher
 from tests.mocks.device.pod_8206HR.MockPodDevice_8206HR import MockPod8206HR
+from tests.Watchdog.rate_replay import deliver_samples, make_8401hr
 
 
 class Worker:
@@ -32,13 +34,14 @@ class Worker:
 
 
 @pytest.fixture
-def stream(monkeypatch):
+def stream(monkeypatch, request):
     clock = SimpleNamespace(now=100.0)
     clock.time = clock.monotonic = lambda: clock.now
     for module in ("watchdog", "dataflowMonitor", "healthSink"):
         monkeypatch.setattr(f"Morelia.Watchdog.{module}.time", clock)
 
-    pod = MockPod8206HR(preamp_gain=10, sample_rate=1000)
+    rate = getattr(request, "param", None)
+    pod = make_8401hr(rate) if rate else MockPod8206HR(preamp_gain=10, sample_rate=1000)
     flow = DataFlow([(pod, [])])
     # Keep the normal sink injection and reconstruction, with in-process status.
     with patch("Morelia.Watchdog.dataflowMonitor.mp.Manager") as manager:
@@ -67,8 +70,112 @@ def stream(monkeypatch):
         # Always write through the current worker's sink, including after rebuild.
         monitor._find_health_sink(0).flush(int(clock.now * 1e9), object())
 
-    yield SimpleNamespace(clock=clock, monitor=monitor, flow=flow, watch=watch, sample=sample)
+    yield SimpleNamespace(clock=clock, monitor=monitor, flow=flow, watch=watch,
+                          sample=sample, rate=rate)
     monitor.poll_stream_queue_roundtrip.assert_not_called()
+
+
+sample_rates = pytest.mark.parametrize("stream", [2_000, 5_000, 10_000, 20_000], indirect=True)
+
+
+@sample_rates
+def test_rate_window_and_heartbeat_throttling(stream):
+    tick = stream.watch()
+    stream.sample()
+    # The first sample starts the five-second window. Status is published at
+    # most once per quarter second, even with thousands of intervening samples.
+    quarter = stream.rate // 4
+    for index in range(1, 21):
+        deliver_samples(stream, stream.rate, quarter - 1)
+        before = tick()
+        assert before["ok"]
+        assert before["heartbeat"]["packet_count"] == 1 + (index - 1) * quarter
+        assert before["heartbeat"]["measured_sample_rate"] is None
+        deliver_samples(stream, stream.rate, 1)
+        after = tick()
+        assert after["ok"]
+        assert after["heartbeat"]["packet_count"] == 1 + index * quarter
+    assert after["heartbeat"]["measured_sample_rate"] == pytest.approx(stream.rate)
+    stream.monitor.stop_stream.assert_not_called()
+
+
+@sample_rates
+def test_stall_deadline_is_independent_of_sample_rate(stream):
+    tick = stream.watch()
+    stream.sample()
+    deliver_samples(stream, stream.rate, stream.rate)
+    assert tick()["heartbeat"]["packet_count"] == stream.rate + 1
+    stream.clock.now += 2
+    assert tick()["ok"]
+    for count in (1, 2, 3):
+        stream.clock.now += 1
+        result = tick()
+        assert result["failure_reason"] == "heartbeat_stale"
+        assert result["failure_count"] == count
+        if count < 3:
+            stream.monitor.stop_stream.assert_not_called()
+    assert result["action"] == "stopped_stream_waiting_for_reconnect"
+    stream.monitor.stop_stream.assert_called_once_with(0)
+
+
+@pytest.mark.parametrize("stream", [20_000], indirect=True)
+class TestHighRateStream:
+    def test_slowdown_changes_the_reported_rate_without_triggering_a_restart(self, stream):
+        tick = stream.watch()
+        stream.sample()
+        for delivered in (20_000, 15_000, 10_000, 20_000):
+            deliver_samples(stream, delivered, delivered * 5)
+            result = tick()
+            assert result["heartbeat"]["measured_sample_rate"] == pytest.approx(delivered)
+            assert result["heartbeat"]["status"] == "fresh"
+            assert result["failure_count"] == 0
+        stream.monitor.stop_stream.assert_not_called()
+
+    def test_buffered_bursts_keep_the_stream_alive(self, stream):
+        tick = stream.watch()
+        stream.sample()
+        sink = stream.monitor._find_health_sink(0)
+        # A delayed batch has distinct acquisition timestamps but a shared
+        # arrival time. Watchdog must use arrival time for freshness.
+        stamp = round(stream.clock.now * 1e9)
+        for delay_ms in (20, 480, 1_750, 50, 700):
+            stream.clock.now += delay_ms / 1000
+            assert tick()["ok"]
+            for _ in range(delay_ms * 20):
+                stamp += 50_000
+                sink.flush(stamp, object())
+            assert tick()["ok"]
+        assert tick()["heartbeat"]["age_sec"] == 0
+        # A subsequent heartbeat includes the tail of the last batch.
+        stream.clock.now += 0.25
+        stream.sample()
+        assert tick()["heartbeat"]["packet_count"] == 60_002
+        stream.monitor.stop_stream.assert_not_called()
+
+    def test_reconnect_requires_real_samples_and_a_new_rate_window(self, stream):
+        tick = stream.watch(native=True)
+        stream.sample()
+        deliver_samples(stream, stream.rate, stream.rate * 5)
+        assert tick()["heartbeat"]["measured_sample_rate"] == stream.rate
+        stream.monitor.is_stream_port_present.return_value = False
+        assert tick()["action"] == "unplug_detected"
+        stream.clock.now += 2
+        assert tick()["action"] == "heartbeat_age_exceeded"
+        stream.monitor.is_stream_port_present.return_value = True
+        assert tick()["action"] == "waiting_for_heartbeat"
+        assert stream.flow._network[0][0].sample_rate == stream.rate
+        sink = stream.monitor._find_health_sink(0)
+        sink.flush(round(stream.clock.now * 1e9), MissingSample())
+        assert tick()["action"] == "waiting_for_heartbeat"
+        stream.sample()
+        restored = tick()
+        assert restored["action"] == "connection_restored"
+        assert restored["heartbeat"]["measured_sample_rate"] is None
+        deliver_samples(stream, stream.rate, stream.rate * 5)
+        heartbeat = tick()["heartbeat"]
+        assert heartbeat["packet_count"] == 100_001
+        assert heartbeat["measured_sample_rate"] == stream.rate
+        stream.monitor._start_worker.assert_called_once()
 
 
 def test_stale_heartbeat_requires_consecutive_failures(stream):
