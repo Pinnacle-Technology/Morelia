@@ -369,9 +369,8 @@ watchdog.run(
 )
 ```
 
-Exceptions raised by callbacks are ignored so a user callback cannot terminate
-a watcher thread. Handle and log callback errors inside the callback when they
-matter to the application.
+If a callback raises an exception, Watchdog logs the callback name and traceback.
+Monitoring continues and the callback runs again on the next report.
 
 ## Reports
 

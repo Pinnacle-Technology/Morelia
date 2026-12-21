@@ -20,6 +20,12 @@ import uuid
 _PROGRAM_START = time.time()
 NATIVE_READINESS_TIMEOUT_SEC = 30.0
 
+def _invoke_callback(name, callback, *args):
+    try:
+        callback(*args)
+    except Exception:
+        logging.getLogger(__name__).exception("Watchdog %s callback failed", name)
+
 def _now_rel():
     """
     Return the current time relative to when this module was imported.
@@ -478,7 +484,7 @@ class Watchdog:
                    on_device_result=on_device_result)
         while not self._stop_event.is_set():
             if on_result is not None:
-                on_result(self.get_report(verbose=verbose))
+                _invoke_callback("on_result", on_result, self.get_report(verbose=verbose))
             self._urgent_report_event.wait(report_interval_sec)
             self._urgent_report_event.clear()
 
@@ -653,10 +659,7 @@ class Watchdog:
                 or action in {"unplug_detected", "connection_restored", "heartbeat_age_exceeded"}):
             self._urgent_report_event.set()
         if self._on_stream_result is not None:
-            try:
-                self._on_stream_result(stream_index, report)
-            except Exception:
-                pass   # a bad user callback must not kill the watcher thread
+            _invoke_callback("on_stream_result", self._on_stream_result, stream_index, report)
 
     def _publish_device(self, key, report):
         """
@@ -667,10 +670,7 @@ class Watchdog:
         with self._results_lock:
             self._device_results[key] = report
         if self._on_device_result is not None:
-            try:
-                self._on_device_result(key, report)
-            except Exception:
-                pass
+            _invoke_callback("on_device_result", self._on_device_result, key, report)
 
     def _cleanup_sources(self):
         """
