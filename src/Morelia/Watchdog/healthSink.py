@@ -1,12 +1,9 @@
 """Sink that reports a rich data-health status from the worker to the main process."""
 
 import time
-from functools import partial
 
 from Morelia.ParamSchema.ParamSchema import ParamSchema
 from Morelia.Stream.sink import SinkInterface
-
-from Morelia.ParamSchema.ParamSchema import ParamSchema
 
 
 class HealthSink(SinkInterface):
@@ -92,7 +89,7 @@ class HealthSink(SinkInterface):
         }
 
     @property
-    def param_schema(self):
+    def param_schema(self) -> ParamSchema:
         return ParamSchema(
             required=frozenset(),
             optional=frozenset({
@@ -103,4 +100,4 @@ class HealthSink(SinkInterface):
                 "samples_per_packet",
             }),
             validators={},
-        ),
+        )

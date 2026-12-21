@@ -3,6 +3,8 @@
 from unittest import TestCase
 from unittest.mock import Mock, patch
 
+from Morelia.ParamSchema.ParamSchema import ParamSchema
+from Morelia.Watchdog.healthSink import HealthSink
 from Morelia.Watchdog.watchdog import Watchdog
 
 
@@ -47,3 +49,8 @@ class TestWatchdogContracts(TestCase):
         self.assertEqual(combined.call_args.args[0]["streams"][0]["stream_health"], "healthy")
         self.assertIn("on_result", logs.output[0])
         self.assertIn("report failed", logs.output[0])
+
+    def test_health_sink_schema_matches_rebuild_parameters(self):
+        sink = HealthSink({}, "stream0")
+        self.assertIsInstance(sink.param_schema, ParamSchema)
+        self.assertEqual(sink.param_schema.known, sink.get_dict().keys())
