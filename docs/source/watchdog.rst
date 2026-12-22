@@ -101,7 +101,7 @@ line so Windows starts collection only once.
 
 ``DataFlow`` pairs the device with a list of destinations for its data.
 The empty list ``[]`` means this example monitors the stream without
-writing a file. See :doc:`streaming` to add a recording.
+writing a file. See :ref:`watchdog-csv-recovery` to save samples to CSV.
 
 Create Watchdog before calling ``collect()``. The ``preflight()`` check
 verifies that the device responds before collection starts. During
@@ -136,18 +136,10 @@ whether the device reached the requested sample rate.
 Recover a stream
 ----------------
 
-When Watchdog rebuilds a stream with the default ``CSVSink``, it keeps
-``recording.csv`` and writes each restart to a new file such as
-``recording-recovery-001.csv``. Each segment has its own header. Watchdog
-skips filenames that already exist. Keep all segments for analysis.
-
-Starting the script again opens a new session and can overwrite the original
-CSV. Choose a new filename for each session. If you use a custom reconstruction
-hook, the hook is responsible for choosing a safe output path.
-
 With the default policy, ``recommend``, reconnecting the device alone
 won't restart a stopped stream. If you see ``needs_action`` in the script
-above, press Ctrl+C, check the connection, and run the script again.
+above, press Ctrl+C and check the connection. If you record to CSV, choose
+a new filename before running the script again.
 
 In an application with a restart button, call this code once when the
 user clicks it. Stream number zero selects the first stream.
@@ -167,6 +159,54 @@ To let Watchdog restart the stream automatically, add
 ``recovery_policy="automate"`` to the ``Watchdog(...)`` call. Watchdog
 waits for the port to become available, restarts the stream, and reports
 ``connection_restored`` when new samples arrive.
+
+.. _watchdog-csv-recovery:
+
+CSV files after a restart
+-------------------------
+
+To save samples in the hardware example, replace the ``flowgraph = DataFlow(...)``
+line in ``main()`` with the following code. **Choose a new path for each
+recording.** Opening an existing file for a new recording erases its contents.
+
+.. code-block:: python
+
+   from Morelia.Stream.sink import CSVSink
+
+   sink = CSVSink(file_path="recording.csv", pod=pod)
+   flowgraph = DataFlow([(pod, [sink])])
+
+When Watchdog rebuilds the built-in ``CSVSink``, it keeps the original file
+and opens a new file in the same folder. This applies to automatic recovery,
+``restart_stream`` and ``restart_session``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - What happens
+     - Where samples go
+   * - Collection starts.
+     - ``recording.csv``
+   * - The same worker resumes after a brief disconnect.
+     - The current file stays open.
+   * - Watchdog replaces the worker.
+     - ``recording-recovery-001.csv`` if that name is free.
+   * - Watchdog replaces the worker again.
+     - ``recording-recovery-002.csv`` if that name is free.
+
+The worker uses the first unused number starting at ``001``. Each file has
+its own header. Keep the original and all segments from that recording.
+Check the timestamps for gaps across files.
+
+.. note::
+
+   A ``stop`` command followed by ``start`` reuses the configured sinks.
+   If the sink still points to the original file with ``recovery_segment=False``,
+   opening it again clears that file.
+
+If you supply a ``reconstruction_hook`` or a ``CSVSink`` subclass, you control
+the output path. To use numbered files in a hook, return a replacement sink
+with ``recovery_segment=True`` and the original base path.
 
 Monitoring settings
 -------------------

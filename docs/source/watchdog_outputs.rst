@@ -876,18 +876,17 @@ Lifecycle state
 Disconnect details
 ~~~~~~~~~~~~~~~~~~
 
-``detail["disconnect"]`` describes one interruption. Timing fields depend
-on the stage of the disconnect.
+``detail["disconnect"]`` describes one interruption. This example shows
+recovery after Watchdog replaced the worker.
 
 .. code-block:: json
 
    {
-     "elapsed_sec": 0.6,
-     "remaining_sec": 1.4,
-     "max_heartbeat_age_sec": 2,
-     "fill_value": "NaN",
+     "recording_continued": false,
      "episode_id": "a301ffa3cc774c40a6098534c903949c",
-     "started_at": 1798000008.15
+     "started_at": 1798000008.15,
+     "ended_at": 1798000013.75,
+     "max_heartbeat_age_sec": 2
    }
 
 .. list-table::
@@ -925,13 +924,15 @@ on the stage of the disconnect.
    * - ``recording_continued``
      - ``bool``
      - * ``true`` The same worker received new samples.
-       * ``false`` The time limit expired or a new worker took over.
+       * ``false`` The time limit expired or a replacement worker took over.
+       * Absent while Watchdog waits for samples to resume.
 
-.. warning::
+.. note::
 
    ``recording_continued`` describes the worker. It cannot confirm which rows
-   reached disk. A default Watchdog restart writes a new numbered CSV segment.
-   A custom reconstruction hook must protect earlier files itself.
+   reached disk. When Watchdog rebuilds the built-in ``CSVSink``, the new
+   worker opens a :ref:`numbered file <watchdog-csv-recovery>`. The original
+   file stays intact.
 
 Shutdown result
 ~~~~~~~~~~~~~~~

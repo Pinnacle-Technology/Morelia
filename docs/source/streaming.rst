@@ -201,6 +201,10 @@ PVFS File   ``PvfsSink``
 Live plot   ``PlotSink``
 =========== ======
 
+For CSV recordings, choose a new file path for each session. The built-in
+``CSVSink`` opens a :ref:`numbered segment <watchdog-csv-recovery>` when
+Watchdog rebuilds the stream.
+
 Depending on the sink, different parameters
 are passed in the constructors of those objects. For specific and extensive documentation, 
 on the specific parameters of each sink, please see the documentation of :doc:`Morelia.Stream.sink </Morelia.Stream.sink>`

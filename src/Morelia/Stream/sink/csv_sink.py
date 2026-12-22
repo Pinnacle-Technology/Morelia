@@ -24,11 +24,17 @@ from Morelia.packet.data import DataPacket
 from Morelia.ParamSchema.ParamSchema import ParamSchema
 
 class CSVSink(SinkInterface):
-    """Stream data to a CSV file. By default opening the file truncates it.
+    """Write samples to CSV with a header at the start of each file.
+
+    A new recording replaces any file at ``file_path``. When Watchdog
+    rebuilds this sink, it enables :ref:`numbered files <watchdog-csv-recovery>`
+    so that the replacement worker preserves earlier data.
     
     :param file_path: Path to CSV file to write to.
     :param pod: POD device data is being streamed from.
-    :param recovery_segment: Create a new numbered file beside the original on restart.
+    :param recovery_segment: If true, each open creates a new file beside
+        ``file_path`` using the first free name, such as
+        ``recording-recovery-001.csv``. Defaults to false.
     :param observe_on_scheduler: If set (e.g. "thread_pool"), run flush() on that scheduler so the stream is not blocked by CSV I/O. Optional; queue is unbounded.
     """
 
