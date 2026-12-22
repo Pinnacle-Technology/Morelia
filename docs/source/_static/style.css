@@ -5,3 +5,184 @@
 .wy-nav-content {
     max-width: none;
 }
+
+/* Let descriptions and long field names wrap in Watchdog reference tables. */
+#morelia-watchdog table th,
+#morelia-watchdog table td {
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+/* Keep the field reference readable at both full and split window widths. */
+#watchdog-output-reference {
+    max-width: 70rem;
+    container-type: inline-size;
+    --wd-green: #096642;
+    --wd-line: #d6e3de;
+}
+
+#watchdog-output-reference .contents {
+    padding: 1rem 1.25rem;
+    margin: 0 0 2rem;
+    background: #f0f7f3;
+    border-left: 3px solid var(--wd-green);
+}
+
+#watchdog-output-reference .contents .topic-title {
+    margin: 0 0 .55rem;
+    color: #204a3b;
+    font-weight: bold;
+}
+
+#watchdog-output-reference .contents ul {
+    display: grid;
+    grid-template-columns: repeat(3, 1fr);
+    gap: .4rem 1.25rem;
+    margin: 0;
+}
+
+#watchdog-output-reference .contents :is(li, p) {
+    margin: 0;
+    list-style: none;
+}
+
+#watchdog-output-reference a.reference.internal {
+    color: var(--wd-green);
+    text-decoration: underline;
+    text-underline-offset: .17em;
+    text-decoration-color: #90b7aa;
+}
+
+#watchdog-output-reference a.reference.internal:hover {
+    text-decoration-color: currentColor;
+}
+
+#watchdog-output-reference :is(h2, h3) {
+    margin-top: 2rem;
+    margin-bottom: .7rem;
+    scroll-margin-top: 1rem;
+}
+
+#watchdog-output-reference h2 {
+    padding-top: 1.25rem;
+    border-top: 1px solid var(--wd-line);
+}
+
+#watchdog-output-reference table {
+    width: 100%;
+    table-layout: fixed;
+    border: 1px solid var(--wd-line);
+}
+
+#watchdog-output-reference table :is(th, td) {
+    padding: .7rem .85rem;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    vertical-align: top;
+    border: 0;
+    border-bottom: 1px solid var(--wd-line);
+}
+
+#watchdog-output-reference table th {
+    text-align: left;
+    background: #e6f1ec;
+    color: #174d39;
+}
+
+#watchdog-output-reference table p {
+    font-size: .94rem;
+    line-height: 1.5;
+    margin: 0;
+}
+
+#watchdog-output-reference table tr:nth-child(odd) td {
+    background: #fff;
+}
+
+#watchdog-output-reference table tr:nth-child(even) td {
+    background: #f7f9fa;
+}
+
+#watchdog-output-reference table tbody tr:hover td {
+    background: #edf6f1;
+}
+
+#watchdog-output-reference code.literal {
+    color: #26463e;
+    background: #edf2f1;
+    border: 0;
+    padding: .1em .28em;
+    border-radius: 3px;
+    font-size: .87em;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+#watchdog-output-reference code.literal .pre {
+    white-space: normal;
+}
+
+#watchdog-output-reference .wd-fields td:first-child code {
+    font-weight: bold;
+    color: #193345;
+    background: transparent;
+    padding: 0;
+}
+
+#watchdog-output-reference .wd-fields td:nth-child(2) code {
+    color: #5b4181;
+    background: #f1eef8;
+}
+
+#watchdog-output-reference .highlight-json {
+    border-left: 3px solid var(--wd-green);
+    margin-bottom: .8rem;
+}
+
+#watchdog-output-reference .highlight-json pre {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    line-height: 1.5;
+}
+
+#watchdog-output-reference .wd-fields td ul {
+    margin: 0 0 0 1rem;
+}
+
+#watchdog-output-reference .wd-fields td li {
+    list-style: disc;
+    margin: 0;
+}
+
+#watchdog-output-reference .wd-fields td li + li {
+    margin-top: .35rem;
+}
+
+#watchdog-output-reference li::marker {
+    color: var(--wd-green);
+}
+
+@container (max-width: 44rem) {
+    #watchdog-output-reference .contents ul {
+        grid-template-columns: repeat(2, 1fr);
+    }
+    #watchdog-output-reference .wd-fields :is(colgroup, thead) {
+        display: none;
+    }
+    #watchdog-output-reference .wd-fields tr {
+        display: grid;
+        grid-template-columns: 3fr 2fr;
+        border-bottom: 1px solid var(--wd-line);
+    }
+    #watchdog-output-reference .wd-fields tr td {
+        padding: .65rem .75rem .25rem;
+        border: none;
+    }
+    #watchdog-output-reference .wd-fields td:nth-child(2) {
+        text-align: right;
+    }
+    #watchdog-output-reference .wd-fields td:last-child {
+        grid-column: 1 / -1;
+        padding: .1rem .75rem .75rem;
+    }
+}

@@ -27,7 +27,7 @@ class CSVSink(SinkInterface):
     """Write samples to CSV with a header at the start of each file.
 
     A new recording replaces any file at ``file_path``. When Watchdog
-    rebuilds this sink, it enables numbered files
+    rebuilds this sink, it enables :ref:`numbered files <watchdog-csv-recovery>`
     so that the replacement worker preserves earlier data.
     
     :param file_path: Path to CSV file to write to.
