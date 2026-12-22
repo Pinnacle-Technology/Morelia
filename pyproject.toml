@@ -28,7 +28,6 @@ dependencies = [
 [project.optional-dependencies]
 docs = [
   "sphinx",
-  "autodoc",
   "sphinx-rtd-theme",
   "sphinx-autodoc-typehints"
 ]

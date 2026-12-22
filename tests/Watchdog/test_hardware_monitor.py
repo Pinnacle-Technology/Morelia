@@ -68,7 +68,7 @@ class TestHardwareMonitor(TestCase):
 
     def test_three_failed_polls_disconnect_then_monitor_keeps_retrying(self):
         self.device.write_read.side_effect = TimeoutError("no reply")
-        failed_handles = [Mock() for _ in range(3)]
+        failed_handles = [Mock(spec=["write_read", "close_port"]) for _ in range(3)]
         for handle in failed_handles:
             handle.write_read.side_effect = TimeoutError("still offline")
         recovered = Mock()
@@ -87,3 +87,20 @@ class TestHardwareMonitor(TestCase):
         self.assertEqual(result["consecutive_failures"], 0)
         self.assertIsNone(result["last_error"])
         self.assertEqual(self.monitor.get_devices(), [("COM1", recovered)])
+
+    def test_replacements_are_cleaned_on_retry_failed_ping_and_shutdown(self):
+        self.device.write_read.side_effect = TimeoutError()
+        first, rejected, last = Mock(), Mock(), Mock()
+        first.write_read.side_effect = [None, TimeoutError()]
+        rejected.write_read.side_effect = TimeoutError()
+        with patch.object(self.monitor, "_create_device", side_effect=[first, rejected, last]):
+            self.assertEqual(self.poll()["status"], "reconnected")
+            self.assertEqual(self.poll()["status"], "ping failed")
+            first.cleanup.assert_called_once_with()
+            rejected.cleanup.assert_called_once_with()
+            self.assertEqual(self.poll()["status"], "reconnected")
+        last.cleanup.assert_not_called()
+        self.monitor.close_replacements()
+        self.monitor.close_replacements()
+        last.cleanup.assert_called_once_with()
+        self.device.cleanup.assert_not_called()

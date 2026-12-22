@@ -9,6 +9,9 @@ Streaming From Data Acquisition Systems 🤠
 Acquisition timing and missing samples
 ======================================
 
+See :doc:`watchdog` to check whether a worker is alive, distinguish real
+samples from gap markers, and recover a stalled stream.
+
 See :doc:`8401hr_hardware` for a ten-minute recording with live plotting,
 including the counter summary and checks on the closed PVFS file.
 

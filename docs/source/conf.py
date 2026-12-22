@@ -5,9 +5,13 @@
 
 #Configuration for the autodoc extension.
 #See for more details: https://sphinx-rtd-tutorial.readthedocs.io/en/latest/sphinx-config.html#autodoc-configuration
-import os
 import sys
-sys.path.insert(0, os.path.abspath('../../src/Morelia'))
+from pathlib import Path
+
+import toml
+
+root = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(root / 'src'))
 
 # -- Project information -----------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#project-information
@@ -15,7 +19,7 @@ sys.path.insert(0, os.path.abspath('../../src/Morelia'))
 project = 'Morelia'
 copyright = '2024, Pinnacle Technology'
 author = 'Pinnacle Technology'
-release = 'v1.6.1'
+release = toml.load(root / 'pyproject.toml')['project']['version']
 
 # -- General configuration ---------------------------------------------------
 # https://www.sphinx-doc.org/en/master/usage/configuration.html#general-configuration
