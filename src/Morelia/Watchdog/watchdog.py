@@ -2401,6 +2401,16 @@ class DeviceWatcher(threading.Thread):
         - error: str, present when polling raises.
         - checked_at: float. Seconds since program start.
         """
+        try:
+            self._poll_until_stopped()
+        finally:
+            # Only the polling thread knows when the last PING has finished.
+            try:
+                self._hw.close_replacements()
+            except Exception:
+                logging.getLogger(__name__).exception("Failed to release replacement for %s", self.key)
+
+    def _poll_until_stopped(self):
         while not self._stop_event.is_set():
             try:
                 states = self._hw.poll_device_health_once(self._timeout_sec)
