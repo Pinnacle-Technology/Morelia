@@ -7,6 +7,7 @@ unknown. Legacy 8206 deliberately uses a separate, assigned-rate path.
 """
 
 from collections import Counter
+from enum import Enum
 import logging
 import math
 import time
@@ -64,16 +65,24 @@ class _CounterDiagnostics:
                   self.backfilled, extra={"counter_resyncs": self.resyncs})
 
 
+class MissingReason(Enum):
+    PACKET_LOSS = "packet_loss"
+    DEVICE_DISCONNECT = "device_disconnect"
+
+
 class MissingDataPacket(DataPacket):
     """Synthetic missing positions, including unknown EXT/TTL state.
 
-    This is a stream-only packet, not a fabricated device wire packet.
+    Packet loss retains the inferred hardware counter and batch size.
+    A disconnect fills one sample at a time without inventing a counter.
     """
 
     is_missing = True
 
-    def __init__(self, sample_count, packet_counter, batched):
+    def __init__(self, sample_count: int, packet_counter: int | None, batched: bool,
+                 *, reason: MissingReason = MissingReason.PACKET_LOSS):
         super().__init__(b"")
+        self.reason = reason
         self.sample_count = sample_count
         self.packet_counter = packet_counter
         for name in ("ch0", "ch1", "ch2", "ch3", "ext0", "ext1",
@@ -83,6 +92,16 @@ class MissingDataPacket(DataPacket):
             for name in ("ch5", "ch6", "ch7"):
                 setattr(self, name, (math.nan,) * sample_count)
 
+    @classmethod
+    def for_disconnect(cls):
+        # Legacy 8274 sinks expect iterable channels even for one sample.
+        return cls(sample_count=1, packet_counter=None, batched=True,
+                   reason=MissingReason.DEVICE_DISCONNECT)
+
+
+def is_disconnect_sample(packet) -> bool:
+    return isinstance(packet, MissingDataPacket) and packet.reason is MissingReason.DEVICE_DISCONNECT
+
 
 def timestamp_with_counters(pod):
     """Return an Rx operator with fresh sequence and clock state per subscription.
@@ -90,8 +109,9 @@ def timestamp_with_counters(pod):
     Sirenia-compatible limits: 64 missing packets for HR/HS, 20 for 8274D.
     Unlike clamping a large 8274 gap to 20 packets, resync it explicitly rather
     than imply that the unfilled remainder was recovered. HR/HS counters are enabled
-    after 200 transitions with at least 95% unit steps. No retrospective fills
-    are made during that probe. Duplicate packets are suppressed when enabled.
+    after 200 transitions with at least 95% unit steps. On the 8206HR, hold
+    packets from the first plausible gap until that check finishes so the
+    gap can be filled in order. Duplicate packets are suppressed when enabled.
     """
     if not isinstance(pod, COUNTER_DEVICES):
         raise ValueError("Counter timing requires an 8206HR, 8401HR, 8401HS or 8274D device")
@@ -103,6 +123,7 @@ def timestamp_with_counters(pod):
     modulus = 65536 if batched else 256
     max_missing = 20 if batched else 64
     probe_required = not batched
+    buffer_startup_gaps = isinstance(pod, Pod8206HR)
     device_label = next(cls.__name__.removeprefix("Pod") for cls in COUNTER_DEVICES if isinstance(pod, cls))
 
     def operator(source):
@@ -111,20 +132,64 @@ def timestamp_with_counters(pod):
             enabled = not probe_required
             probe_total = probe_good = 0
             probe_examples = []
+            pending = []
             bad_jumps = 0
             last_counter = None
             last_arrival = None
-            epoch_anchor = monotonic_anchor = None
+            monotonic_anchor = time.perf_counter_ns()
+            epoch_anchor = time.time_ns()
             next_timestamp = None
             period = round(1e9 / rate)
             window_start = None
             window_samples = 0
 
+            def emit(packet, now, missing):
+                nonlocal next_timestamp
+                if missing:
+                    counter = packet.packet_counter
+                    previous = (counter - missing - 1) % modulus
+                    diagnostics.backfilled += missing
+                    diagnostics.report(now, "gap", logging.WARNING,
+                                       "probable packet loss (counter %d -> %d), "
+                                       "backfilling %d missing packets with NaNs",
+                                       previous, counter, missing)
+                    for offset in range(missing):
+                        gap = MissingDataPacket(samples_per_packet,
+                                                (previous + offset + 1) % modulus, batched)
+                        if batched and getattr(pod, "_is_hr", False):
+                            gap.channels = (gap.ch5,) * pod._number_channels
+                        gap.sample_period_ns = period
+                        observer.on_next((next_timestamp, gap))
+                        next_timestamp += samples_per_packet * period
+
+                packet.sample_period_ns = period
+                observer.on_next((next_timestamp, packet))
+                next_timestamp += samples_per_packet * period
+
+            def flush_pending(confirmed=False):
+                nonlocal pending
+                buffered, pending = pending, []
+                for packet, arrival, missing in buffered:
+                    emit(packet, arrival, missing if confirmed else 0)
+
             def on_next(packet):
                 nonlocal enabled, probe_total, probe_good, last_counter, last_arrival
-                nonlocal epoch_anchor, monotonic_anchor, next_timestamp, period
+                nonlocal next_timestamp, period
                 nonlocal window_start, window_samples
                 nonlocal bad_jumps
+                if is_disconnect_sample(packet):
+                    if pending:
+                        flush_pending()
+                    # The source already filled this time. Use the next real
+                    # packet as a new baseline, even if its counter continued.
+                    last_counter = None
+                    bad_jumps = 0
+                    if next_timestamp is None:
+                        next_timestamp = epoch_anchor + period
+                    packet.sample_period_ns = period
+                    observer.on_next((next_timestamp, packet))
+                    next_timestamp += packet.sample_count * period
+                    return
                 # Windows Python 3.12 monotonic_ns can tick every 15.625 ms,
                 # longer than a full 8-bit counter cycle at 20,000 sps.
                 now = time.perf_counter_ns()
@@ -133,10 +198,9 @@ def timestamp_with_counters(pod):
                     raw = getattr(packet, "raw_packet", b"")
                     probe_examples.append(f"{counter}:{raw.hex()}")
                 if not 0 <= counter < modulus:
+                    if pending:
+                        flush_pending()
                     raise ValueError("Packet counter outside its device range")
-                if epoch_anchor is None:
-                    epoch_anchor = time.time_ns()
-                    monotonic_anchor = now
                 missing = 0
                 restart_window = False
                 resync = last_counter is None
@@ -146,14 +210,22 @@ def timestamp_with_counters(pod):
                     step = (counter - last_counter) % modulus
                     silence_limit = min(_STALL_NS, modulus * samples_per_packet * period)
                     if now - last_arrival >= silence_limit:
+                        if pending:
+                            flush_pending()
                         resync = True
                         diagnostics.interruption(now, now - last_arrival, silence_limit,
                                                  last_counter, counter, step, enabled, max_missing)
                     elif probe_required and probe_total < 200:
                         probe_total += 1
                         probe_good += step == 1
+                        if buffer_startup_gaps and 1 < step <= max_missing + 1:
+                            missing = step - 1
                         if probe_total == 200:
                             enabled = probe_good >= 190
+                            if pending:
+                                flush_pending(confirmed=enabled)
+                            if not enabled:
+                                missing = 0
                             # A new rate window must not include untracked losses.
                             restart_window = True
                             if enabled:
@@ -202,22 +274,12 @@ def timestamp_with_counters(pod):
                 else:
                     window_samples += (missing + 1) * samples_per_packet
 
-                if missing:
-                    diagnostics.backfilled += missing
-                    diagnostics.report(now, "gap", logging.WARNING,
-                                       "probable packet loss (counter %d -> %d), "
-                                       "backfilling %d missing packets with NaNs",
-                                       last_counter, counter, missing)
-                for offset in range(missing):
-                    gap = MissingDataPacket(samples_per_packet,
-                                            (last_counter + offset + 1) % modulus, batched)
-                    gap.sample_period_ns = period
-                    observer.on_next((next_timestamp, gap))
-                    next_timestamp += samples_per_packet * period
-
-                packet.sample_period_ns = period
-                observer.on_next((next_timestamp, packet))
-                next_timestamp += samples_per_packet * period
+                # Sinks cannot insert a gap before an already written packet.
+                # Only the unconfirmed suffix of the 200-step probe needs to wait.
+                if pending or (missing and not enabled):
+                    pending.append((packet, now, missing))
+                else:
+                    emit(packet, now, missing)
                 last_counter, last_arrival = counter, now
 
                 if restart_window:
@@ -233,10 +295,15 @@ def timestamp_with_counters(pod):
                     window_start, window_samples = now, 0
 
             def on_completed():
+                flush_pending()
                 diagnostics.summary()
                 observer.on_completed()
 
-            return source.subscribe(on_next, observer.on_error, on_completed,
+            def on_error(error):
+                flush_pending()
+                observer.on_error(error)
+
+            return source.subscribe(on_next, on_error, on_completed,
                                     scheduler=scheduler)
         return rx.create(subscribe)
     return operator

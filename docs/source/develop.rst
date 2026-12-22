@@ -66,23 +66,75 @@ be plugged into your computer. Currently, these are still in the repository as t
 some older functionality that do not yet have pytest tests written. The future of these files is uncertain, but for now they are there so
 it's probably useful to know what they are.
 
+----------------
+Testing Watchdog
+----------------
+
+Run the Watchdog suite without hardware from the repository root.
+
+.. code-block:: powershell
+
+   python -m pip install -e ".[tests]"
+   python -m pytest -q tests/Watchdog
+
+The suite skips the 20 kHz load test by default. To simulate 30 seconds
+of 8401HR data followed by a stall, run
+
+.. code-block:: powershell
+
+   $previous = $env:MORELIA_WATCHDOG_LOAD_SECONDS
+   try {
+       $env:MORELIA_WATCHDOG_LOAD_SECONDS = "30"
+       python -m pytest -s tests/Watchdog/test_stream_load.py
+   } finally {
+       $env:MORELIA_WATCHDOG_LOAD_SECONDS = $previous
+   }
+
+The test checks packet order, sample rate, and the response to a stalled
+worker. Test USB reconnection and recording continuity on the device.
+
+-----------------------
+Custom Watchdog workers
+-----------------------
+
+Watchdog rebuilds a stream from the source and sink classes and their
+``get_dict()`` values. On Windows, use importable classes and picklable
+arguments. For custom construction, pass a ``reconstruction_hook`` that
+accepts a stream index and returns ``(source, sinks)``.
+
+To customize process control, pass a ``DataFlowMonitor`` subclass as
+``dataflow_monitor_factory``. The monitor runs ``_start_worker``,
+``_stop_worker``, and ``_clear_worker_state`` under lifecycle locks.
+The stop hook receives a stop event that is already set. When all streams
+stop together, they share one deadline.
+
 ==========================
 Building Documentation 📜
 ==========================
 
-Morelia's documentation is built using `Spinx <https://www.sphinx-doc.org/en/master/index.html>`_,
-and the source files can be found in the ``docs`` folder. It also uses the `autodoc <https://www.sphinx-doc.org/en/master/usage/extensions/autodoc.html>`_ and `sphinx-autodoc-typehints <https://github.com/tox-dev/sphinx-autodoc-typehints>`_ extensions to automatically build documenatation for all functions and classes using docstrings. 
-To build the ``HTML`` documentation, simply run
+Edit the reStructuredText files in ``docs/source``. For example, the
+:doc:`watchdog` guide lives in ``docs/source/watchdog.rst``. Both READMEs
+link to that file. Sphinx builds the API reference from Python docstrings
+using ``sphinx.ext.autodoc`` and ``sphinx-autodoc-typehints``.
 
-.. code-block::
-   
-        make html
+From the repository root, install the documentation dependencies and
+build the HTML in PowerShell.
 
-in the `docs` folder. There is no need to commit ``HTML`` documentation to GitHub, as it is
-automatically built via a continuous integration (CI) pipeline when a branch is merged into ``integration``.
+.. code-block:: powershell
 
-Sphinx offers a bunch of other formats to output documentation in! Fell free to explore, however we only
-use ``HTML`` for public facing docs.
+   python -m pip install -e ".[docs]"
+   .\docs\make.bat html
+
+On Linux or macOS, use ``make -C docs html`` for the build. To rebuild all
+pages and treat warnings as errors on any platform, run
+
+.. code-block:: console
+
+   python -m sphinx -E -a -W --keep-going -b html docs/source docs/build/html
+
+Open ``docs/build/html/index.html`` to check the navigation and links.
+Commit the source files only. A push to ``integration`` triggers the
+documentation workflow, which builds the HTML and deploys it to GitHub Pages.
 
 =========================
 Uploading to PyPI 📦

@@ -67,6 +67,25 @@ class AcquisitionDevice(Pod, metaclass=abc.ABCMeta):
         self.write_read('SET SAMPLE RATE', (rate,))
         self._sample_rate: int = (rate,)
 
+    def _reset_stream_reader(self) -> None:
+        """Discard partial frames at a session boundary on buffered devices."""
+
+    def _prepare_stream_reconnect(self, expected_rate: int) -> None:
+        """Prepare a newly opened, idle port before sending STREAM 1."""
+        self._reset_stream_reader()
+        # Each model's getter knows its wire protocol. Invalidate both the
+        # previous session's cache and the optimistic cache populated by SET.
+        self._sample_rate = None
+        actual = self.sample_rate
+        if actual != expected_rate:
+            self.sample_rate = expected_rate
+            self._sample_rate = None
+            actual = self.sample_rate
+            if actual != expected_rate:
+                raise RuntimeError(
+                    f"Sample rate after reconnect is {actual} Hz, expected {expected_rate} Hz"
+                )
+
     @property
     def id(self) -> int:
         """Returns a device's hardware ID."""
@@ -186,6 +205,7 @@ class AcquisitionDevice(Pod, metaclass=abc.ABCMeta):
         if self._port is None:
             self.open_port()
 
+        self._reset_stream_reader()
         #no WriteRead, because the confirmation packet may arrive
         #after streaming data due to a race condition in the device's
         #firmware. Therefore, we leave dealing with the response packet

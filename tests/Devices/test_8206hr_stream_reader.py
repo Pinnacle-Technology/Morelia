@@ -48,6 +48,16 @@ def device(data=b""):
 
 
 class HRReaderTests(unittest.TestCase):
+    def test_reconnect_drops_partial_frame_before_new_stream(self):
+        raw = MockDataPacket8206HR(packet_number=19).to_bytes()
+        pod, serial = device(raw[:9])
+        with self.assertRaises(TimeoutError):
+            pod.read_pod_packet_streaming()
+        pod.write_read = MagicMock(return_value=SimpleNamespace(payload=(2000,)))
+        pod._prepare_stream_reconnect(2000)
+        serial.data.extend(raw)
+        self.assertEqual(pod.read_pod_packet_streaming().raw_packet, raw)
+
     def test_short_startup_ack_does_not_wait_for_sixteen_bytes(self):
         raw = MockControlPacket(6).to_bytes()
         pod, serial = device(raw)

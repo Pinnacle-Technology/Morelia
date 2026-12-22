@@ -9,6 +9,9 @@ Streaming From Data Acquisition Systems 🤠
 Acquisition timing and missing samples
 ======================================
 
+See :doc:`watchdog` to check whether a worker is alive, distinguish real
+samples from gap markers, and recover a stalled stream.
+
 See :doc:`8401hr_hardware` for a ten-minute recording with live plotting,
 including the counter summary and checks on the closed PVFS file.
 
@@ -197,6 +200,10 @@ QuestDB     ``QuestSink``
 PVFS File   ``PvfsSink``
 Live plot   ``PlotSink``
 =========== ======
+
+For CSV recordings, choose a new file path for each session. The built-in
+``CSVSink`` opens a :ref:`numbered segment <watchdog-csv-recovery>` when
+Watchdog rebuilds the stream.
 
 Depending on the sink, different parameters
 are passed in the constructors of those objects. For specific and extensive documentation, 

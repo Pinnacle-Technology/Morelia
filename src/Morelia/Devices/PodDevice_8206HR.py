@@ -274,10 +274,9 @@ class Pod8206HR(AcquisitionDevice) :
     # Fixed size of 8206HR binary data packet: STX(1) + cmd(4) + payload(8) + checksum(2) + ETX(1) = 16 bytes
     _STREAMING_PACKET_LEN = 16
 
-    def __enter__(self):
+    def _reset_stream_reader(self) -> None:
         # A restarted stream must not inherit a fragment from a previous session.
         self._stream_receive_buffer = bytearray()
-        return super().__enter__()
 
     def read_pod_packet_streaming(self, timeout_sec: float = 0.1, validate_checksum: bool = True):
         """Read mixed control/data packets, retaining fragments across timeouts.

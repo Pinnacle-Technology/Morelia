@@ -23,28 +23,15 @@ from contextlib import ExitStack
 from Morelia.Devices import Pod8206, Pod8206HR, AcquisitionDevice
 
 from Morelia.packet import ControlPacket
-from Morelia.Stream.timing import COUNTER_DEVICES, timestamp_with_counters
+from Morelia.Stream.timing import (
+    COUNTER_DEVICES, MissingDataPacket, is_disconnect_sample, timestamp_with_counters,
+)
 
 import reactivex as rx
 from reactivex import operators as ops
 from reactivex.operators import do_action
 
 _log = logging.getLogger(__name__)
-
-
-class MissingSample:
-    """Insert fill-in blank sample during source disconnect
-    """
-
-    is_missing_sample = True
-
-    def __getattr__(self, name):
-        # Legacy 8274 sinks iterate these packet fields; the other POD sinks
-        # read scalar channel attributes. One marker always represents one
-        # sample, regardless of device packet shape.
-        if name in {"ch5", "ch6", "ch7"}:
-            return (float("nan"),)
-        return float("nan")
 
 
 def _source_identity(pod) -> str:
@@ -78,12 +65,13 @@ def _source_port_is_present(pod, source_port: str | None) -> bool | None:
             from Morelia.Devices.SerialPorts.d2xx_helpers import list_d2xx_devices
 
             for device in list_d2xx_devices():
-                identifiers = {
-                    str(device.get(key, "")).lower()
-                    for key in ("index", "serial", "description")
-                }
-                if expected in identifiers:
-                    return True
+                for key in ("index", "serial", "description"):
+                    value = device.get(key)
+                    # Windows ftd2xx can return byte strings for USB descriptors.
+                    if isinstance(value, bytes):
+                        value = value.decode("utf-8", errors="replace")
+                    if value is not None and str(value).lower() == expected:
+                        return True
             return False
 
         import serial.tools.list_ports
@@ -241,14 +229,11 @@ class _SinkDispatch:
             self.success_count += 1
 
     def _skip_missing_sample(self, args) -> bool:
-        """Return whether this sink cannot represent the missing-sample marker."""
+        """Only disconnect samples require explicit sink opt-in."""
         if not isinstance(args, (tuple, list)) or len(args) < 2:
             return False
         packet = args[1]
-        return bool(
-            isinstance(packet, MissingSample)
-            and not getattr(self.sink, "supports_missing_samples", False)
-        )
+        return is_disconnect_sample(packet) and not getattr(self.sink, "supports_missing_samples", False)
 
     def _handle_write_error(self, exc: BaseException) -> None:
         """Disable this sink and report its first write failure.
@@ -363,24 +348,25 @@ def _timestamp_via_adjusted_sample_rate(starting_sample_rate: int):
             observer.sample_rate = safe_sample_rate
             observer.time_at_last_update = time.perf_counter()
             observer.starting_time = time.perf_counter()
-            observer.last_timestamp = time.time_ns()
+            epoch_ns = time.time_ns()
+            observer.last_timestamp = epoch_ns
             observer.packet_count = 0
             
             def on_next(value):
-                if isinstance(value, MissingSample):
-                    observer.last_timestamp = int(
-                        observer.last_timestamp + (10**9 / observer.sample_rate)
-                    )
+                if is_disconnect_sample(value):
+                    observer.last_timestamp += round(1e9 / observer.sample_rate)
+                    observer.packet_count += 1
                     observer.on_next((observer.last_timestamp, value))
                     return
-                now_real_time_ns = time.time_ns()
+                elapsed = time.perf_counter() - observer.starting_time
+                now_real_time_ns = epoch_ns + round(elapsed * 1e9)
                 # Guard against division by zero if sample_rate is invalid
                 if observer.sample_rate <= 0:
                     observer.sample_rate = safe_sample_rate  # Reset to safe fallback value
                 
                 # Ensure sample_rate is still valid before division
                 if observer.sample_rate > 0:
-                    predicted = int(observer.last_timestamp + (10**9 / observer.sample_rate))
+                    predicted = observer.last_timestamp + round(1e9 / observer.sample_rate)
                 else:
                     predicted = now_real_time_ns  # Fallback if sample_rate is still invalid
                     
@@ -389,14 +375,8 @@ def _timestamp_via_adjusted_sample_rate(starting_sample_rate: int):
                 correction_factor = 0.005
 
                 #add on a fraction of the sample rate to last timestamp, plus drift correction
-                observer.last_timestamp = int(predicted + (drift * correction_factor))
-
-                # timestamps used to be this, without correction factors:
-                # observer.last_timestamp = int(observer.last_timestamp + (10**9 / observer.sample_rate))
-
-                # if predicted time is greater than current time, reset time stamps
-                if observer.last_timestamp > now_real_time_ns: 
-                    observer.last_timestamp = now_real_time_ns
+                corrected = predicted + round(drift * correction_factor)
+                observer.last_timestamp = max(observer.last_timestamp + 1, min(corrected, now_real_time_ns))
 
                 observer.packet_count += 1
 
@@ -452,33 +432,56 @@ def _stream_from_pod_device(
         consecutive_failures = 0
         last_error_emitted_at = 0.0
         last_read_error = None
-        failure_started_at = None
+        disconnected = False
+        restart_sent = False
         missing_samples_emitted = 0
-        last_reopen_attempt_at = 0.0
+        last_reopen_attempt_at = None
         recovery_window_expired = False
         recovery_window_sec = getattr(pod, "_source_recovery_window_sec", None)
         recovery_enabled = (
             isinstance(recovery_window_sec, (int, float))
             and recovery_window_sec > 0
         )
-        sample_rate = float(getattr(pod, "sample_rate", 0) or 0)
-        last_real_sample_at = time.monotonic()
+        sample_rate = getattr(pod, "sample_rate", 0) or 0
+        recovery_window_ns = recovery_window_sec * 1e9 if recovery_enabled else 0
 
-        def emit_missing_samples(now: float) -> None:
+        def emit_missing_samples(elapsed_ns: int, received_samples: int = 0) -> None:
             """Emit placeholders for samples expected since the disconnect began."""
             nonlocal missing_samples_emitted
-            if failure_started_at is None or sample_rate <= 0:
+            if sample_rate <= 0:
                 return
-            elapsed = min(now - failure_started_at, recovery_window_sec)
-            expected = max(0, int(elapsed * sample_rate))
+            missing = elapsed_ns * sample_rate / 1e9 - received_samples
+            expected = int(min(missing, recovery_window_sec * sample_rate))
+            if expected <= missing_samples_emitted:
+                return
             for _ in range(expected - missing_samples_emitted):
-                observer.on_next(MissingSample())
+                observer.on_next(MissingDataPacket.for_disconnect())
             missing_samples_emitted = expected
+
+        def recovery_expired() -> bool:
+            if not disconnected:
+                return False
+            elapsed_ns = time.perf_counter_ns() - last_real_sample_ns
+            if elapsed_ns < recovery_window_ns:
+                return False
+            emit_missing_samples(elapsed_ns)
+            _emit_source_status(on_source_error, {
+                "source_id": source_id,
+                "source_port": source_port,
+                "failure_kind": "source_read",
+                "exception_type": type(last_read_error).__name__,
+                "message": _bounded_error_message(last_read_error, max_error_message_chars),
+                "state": "recovery_window_expired",
+                "consecutive_failures": consecutive_failures,
+                "timestamp_ns": time.time_ns(),
+            })
+            return True
 
         _log.debug("Starting stream, waiting for first data packet")
         try:
             with pod:
                 stream_start_time : float = time.perf_counter()
+                last_real_sample_ns = time.perf_counter_ns()
                 last_data_time = stream_start_time
                 debug = _log.isEnabledFor(logging.DEBUG)
                 packets = read_errors = timeouts = 0
@@ -536,29 +539,12 @@ def _stream_from_pod_device(
                             if recovery_enabled
                             else None
                         )
-                        if (
-                            recovery_enabled
-                            and failure_started_at is None
-                            and port_present is False
-                        ):
-                            failure_started_at = now - stream_timeout_sec
-                            missing_samples_emitted = 0
-                        if failure_started_at is not None:
-                            emit_missing_samples(now)
-                        if (
-                            failure_started_at is not None
-                            and now - last_reopen_attempt_at >= 0.5
-                            and port_present is True
-                        ):
-                            last_reopen_attempt_at = now
-                            try:
-                                pod.close_port()
-                                pod.open_port()
-                                pod.write_packet("STREAM", 1)
-                            except Exception:
-                                # A reconnected port may be listed before the OS
-                                # allows it to open. Keep filling the gap and retry.
-                                pass
+                        if port_present is False:
+                            disconnected = True
+                            restart_sent = False
+                        if disconnected:
+                            # Read errors can arrive before the polling timeout.
+                            emit_missing_samples(time.perf_counter_ns() - last_real_sample_ns)
                         if (
                             consecutive_failures == 1
                             or now - last_error_emitted_at
@@ -578,26 +564,46 @@ def _stream_from_pod_device(
                                 },
                             )
                             last_error_emitted_at = now
-                        if (
-                            failure_started_at is not None
-                            and now - last_real_sample_at >= recovery_window_sec
-                        ):
-                            _emit_source_status(
-                                on_source_error,
-                                {
-                                    "source_id": source_id,
-                                    "source_port": source_port,
-                                    "failure_kind": "source_read",
-                                    "exception_type": type(e).__name__,
-                                    "message": _bounded_error_message(e, max_error_message_chars),
-                                    "state": "recovery_window_expired",
-                                    "consecutive_failures": consecutive_failures,
-                                    "timestamp_ns": time.time_ns(),
-                                },
-                            )
+                        if recovery_expired():
                             recovery_window_expired = True
                             break
+                        if (disconnected and not restart_sent and port_present is True
+                                and not manual_stop_event.is_set()
+                                and (last_reopen_attempt_at is None or now - last_reopen_attempt_at >= 0.5)):
+                            last_reopen_attempt_at = now
+                            try:
+                                pod.close_port()
+                                pod.open_port()
+                            except Exception:
+                                # A listed port may not be ready to open yet.
+                                _log.debug("Port reopen failed, will retry", exc_info=True)
+                                continue
+                            # Never consume data or issue STREAM 1 on an unverified
+                            # port. Verification failures follow the source error path.
+                            pod._prepare_stream_reconnect(sample_rate)
+                            if recovery_expired():
+                                recovery_window_expired = True
+                                break
+                            if manual_stop_event.is_set() or time.perf_counter() - stream_start_time >= duration:
+                                break
+                            pod.write_packet("STREAM", 1)
+                            # An ACK or a delayed first frame must not cause a
+                            # second restart while this port is still present.
+                            restart_sent = True
                         continue
+                    if recovery_expired():
+                        recovery_window_expired = True
+                        break
+                    if isinstance(packet, ControlPacket):
+                        observer.on_next(packet)
+                        continue
+                    arrival_ns = time.perf_counter_ns()
+                    if disconnected:
+                        # Fill the remainder since the last failed read, excluding
+                        # the samples in the first packet that actually arrived.
+                        received = getattr(packet, "sample_count", getattr(pod, "SAMPLES_PER_PACKET", 1))
+                        emit_missing_samples(arrival_ns - last_real_sample_ns, received)
+                    last_real_sample_ns = arrival_ns
                     if consecutive_failures:
                         _emit_source_status(
                             on_source_error,
@@ -617,19 +623,19 @@ def _stream_from_pod_device(
                         )
                         consecutive_failures = 0
                         last_read_error = None
-                        failure_started_at = None
+                        disconnected = False
+                        restart_sent = False
+                        last_reopen_attempt_at = None
                         missing_samples_emitted = 0
-                    last_real_sample_at = time.monotonic()
-                    if not isinstance(packet, ControlPacket):
-                        last_data_time = time.perf_counter()
-                        packets += 1
-                        if debug and last_data_time >= next_report:
-                            report(last_data_time)
-                            next_report = last_data_time + 5
-                        if not received_data:
-                            _log.debug("First data packet after %.3f s", last_data_time - stream_start_time)
-                            received_data = True
-                        timeout_message_shown = False
+                    last_data_time = time.perf_counter()
+                    packets += 1
+                    if debug and last_data_time >= next_report:
+                        report(last_data_time)
+                        next_report = last_data_time + 5
+                    if not received_data:
+                        _log.debug("First data packet after %.3f s", last_data_time - stream_start_time)
+                        received_data = True
+                    timeout_message_shown = False
                     # Sink failures must fail the acquisition, not be treated as
                     # recoverable packet decoding errors.
                     observer.on_next(packet)

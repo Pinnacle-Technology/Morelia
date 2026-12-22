@@ -15,10 +15,6 @@ class _Buffered8401(AcquisitionDevice):
         self._stream_receive_buffer = bytearray()
         self.stream_reads = self.stream_bytes = self.stream_discarded_bytes = 0
 
-    def __enter__(self):
-        self._reset_stream_reader()
-        return super().__enter__()
-
     def read_pod_packet_streaming(self, timeout_sec: float = 0.1, validate_checksum: bool = True):
         """Return one data or control packet, retaining fragments across timeouts."""
         if self._port is None:

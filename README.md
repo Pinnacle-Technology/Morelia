@@ -21,6 +21,11 @@ Morelia is a free, open-source Python application programming interface (API) fo
 
 Currently, the API supports 8206 (legacy 4100), 8206-HR, 8401-HR, 8229, 8480-SC, and 8274-D POD devices. In the future, we will offer support to other Pinnacle devices.
 
+See the [Morelia documentation](https://pinnacle-technology-inc.github.io/Morelia)
+for the full package guide. The [Watchdog guide](docs/source/watchdog.rst)
+shows how to monitor a DataFlow stream, detect stalled data, and recover a
+failed worker. Its Windows quick start runs without hardware.
+
 ### Legacy 8206 acquisition and Qt plotting
 
 Use `from Morelia.Devices import Pod8206` for the original device (TYPE 1).
@@ -47,8 +52,6 @@ Lowpass values use hundredths of Hz. Gain indices 0–7 select multipliers
 BINARY packets and separate TTL control events. `PlotSink` supports these
 batches with per-sample timing; other device-specific sinks have not been
 extended for the legacy 8206.
-
-You can find extensive documentation for the package [here](https://pinnacle-technology-inc.github.io/Morelia).
 
 ## Installation
 

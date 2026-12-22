@@ -7,6 +7,7 @@ import serial.tools.list_ports
 from contextlib import contextmanager
 from threading import Lock, RLock
 from Morelia.Stream.data_flow import DataFlow
+from Morelia.Stream.sink import CSVSink
 from Morelia.Stream.source import get_data_wrapper
 from Morelia.Watchdog.healthSink import HealthSink
 from Morelia.Watchdog.hardwareMonitor import HardwareMonitor
@@ -991,6 +992,8 @@ class DataFlowMonitor:
                 if not reset_result.get("ok"):
                     raise RuntimeError(f"Device reset failed: {reset_result.get('error', 'unknown error')}")
                 heartbeat_reset = self._clear_stream_heartbeat_unlocked(stream_index)
+                if not heartbeat_reset["ok"]:
+                    raise RuntimeError(f"Could not clear previous heartbeat: {heartbeat_reset['reason']}")
                 result = self._start_stream_unlocked(stream_index)
                 if isinstance(result, dict):
                     result["reset_result"] = reset_result
@@ -1513,7 +1516,9 @@ class DataFlowMonitor:
             for sink_config in stream_config["sinks"]:
                 sink_class = sink_config["sink_class"]
                 sink_dict = sink_config["sink_dict"]
-                sinks.append(sink_class(**{**sink_dict,"pod": source}))
+                if sink_class is CSVSink:
+                    sink_dict = {**sink_dict, "recovery_segment": True}
+                sinks.append(sink_class(**sink_dict, pod=source))
 
         # Both rebuild paths converge here so the drain applies to hook-based
         # (runtime-host) and snapshot-based (standalone) reconstruction alike.

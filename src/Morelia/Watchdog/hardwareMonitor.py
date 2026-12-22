@@ -48,6 +48,7 @@ class HardwareMonitor:
         device_name = name or str(device.port)
         self.tracked_devices[device_name] = {
             "device": device,           #live handle we ping; set to None once declared disconnected
+            "owns_device": False,       #the caller owns the original handle
             "device_class": type(device),
             "device_kwargs": device.get_dict(),  #recipe for rebuilding the device on reconnect
             "state": {
@@ -124,6 +125,7 @@ class HardwareMonitor:
                 if reconnect_ok:
                     #Recovered within the same poll: swap in the rebuilt device
                     record["device"] = new_device
+                    record["owns_device"] = True
                     state["status"] = "reconnected"
                     state["consecutive_failures"] = 0
                     state["last_error"] = None
@@ -157,6 +159,25 @@ class HardwareMonitor:
                 # confirmed. A reset must not report success after failed close.
                 raise
 
+    def _cleanup_replacement(self, device):
+        """Release resources created by reconnect, including the device's queue manager."""
+        cleanup = getattr(device, "cleanup", None)
+        if callable(cleanup):
+            cleanup()
+        else:
+            self._safe_close_device(device)
+
+    def _release_replacement(self, record):
+        self._cleanup_replacement(record["device"])
+        record["device"] = None
+        record["owns_device"] = False
+
+    def close_replacements(self):
+        """Release rebuilt handles after polling stops. Original devices belong to the caller."""
+        for record in self.tracked_devices.values():
+            if record["owns_device"]:
+                self._release_replacement(record)
+
     def _create_device(self, record):
         """
         Build a brand-new device from the recipe captured at watch() time
@@ -172,17 +193,17 @@ class HardwareMonitor:
         One full reconnect attempt: close the old device, rebuild it from
         the stored recipe, and verify the new one answers a ping.
 
-        Does NOT modify the record or its state — the caller decides what
-        to do with the result (poll_device_health_once swaps in the new
-        device on success). Note the old device's port is closed regardless
-        of outcome, so on failure the record is left holding a dead handle
-        until the threshold logic clears it.
+        Retire a previous replacement before trying another. The caller
+        installs the new device only after a successful ping.
 
         :return: (True, new_device, None) on success,
                  (False, None, error_message) on failure (a new device that
                  was built but failed its ping is closed before returning).
         """
-        self._safe_close_device(record["device"])
+        if record.get("owns_device"):
+            self._release_replacement(record)
+        else:
+            self._safe_close_device(record["device"])
         new_device = None
 
         try:
@@ -193,7 +214,7 @@ class HardwareMonitor:
         ping_ok, error = self._ping_source_once(new_device, timeout_sec = timeout_sec)
 
         if not ping_ok:
-            self._safe_close_device(new_device)
+            self._cleanup_replacement(new_device)
             return False, None, error
 
         return True, new_device, None

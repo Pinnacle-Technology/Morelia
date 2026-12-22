@@ -4,9 +4,10 @@ import math
 import unittest
 from multiprocessing import Event
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import reactivex as rx
+from reactivex.subject import Subject
 
 from Morelia.Devices import Pod8206, Pod8206HR, Pod8401HR, Pod8274D
 from Morelia.packet.data import DataPacket8206HR, DataPacket8401HR, DataPacket8274D
@@ -14,51 +15,75 @@ from Morelia.Stream.device_layout import resolve_layout
 from Morelia.Stream.source import _timestamp_8206_batches
 from Morelia.Stream.source import get_data
 from Morelia.Stream.timing import timestamp_with_counters, MissingDataPacket
-
-
-def pod(cls, rate=1000):
-    device = MagicMock(spec=cls)
-    device.sample_rate = rate
-    device.channel_labels = ("A", "B", "C", "D")
-    return device
-
-
-def packet(counter, batched=False):
-    return SimpleNamespace(packet_counter=counter, ch0=1, ch1=2, ch2=3, ch3=4,
-                           ext0=0, ext1=1, ttl1=0, ttl2=1, ttl3=0, ttl4=1,
-                           ch5=[1] * 40, ch6=[2] * 40, ch7=[3] * 40)
-
-
-def replay(device, counters, arrivals=None, wall_jump=0, operator=None, prime_hr=True):
-    batched = isinstance(device, Pod8274D)
-    rate = device.sample_rate
-    if arrivals is None:
-        arrivals = [round(i * (40 if batched else 1) * 1e9 / rate) for i in range(len(counters))]
-    # Gap tests exercise an already-confirmed HR counter. Probe behavior has
-    # separate tests using prime_hr=False.
-    prefix = 0
-    if isinstance(device, Pod8206HR) and prime_hr:
-        prefix = 201
-        first = counters[0]
-        counters = [(first - prefix + i) % 256 for i in range(prefix)] + list(counters)
-        arrivals = [arrivals[0] - round((prefix - i) * 1e9 / rate) for i in range(prefix)] + list(arrivals)
-    clock = SimpleNamespace(mono=0, wall=1_800_000_000_000_000_000)
-    result, errors = [], []
-    def emit(observer, scheduler=None):
-        for i, (counter, arrival) in enumerate(zip(counters, arrivals)):
-            clock.mono = arrival
-            clock.wall = 1_800_000_000_000_000_000 + arrival + (wall_jump if i else 0)
-            observer.on_next(packet(counter, batched))
-        observer.on_completed()
-    with patch("Morelia.Stream.timing.time.perf_counter_ns", side_effect=lambda: clock.mono), \
-         patch("Morelia.Stream.timing.time.time_ns", side_effect=lambda: clock.wall):
-        rx.create(emit).pipe(operator or timestamp_with_counters(device)).subscribe(result.append, errors.append)
-    if errors:
-        raise errors[0]
-    return result[prefix:]
+from tests.Stream.missing_data_replay import packet, pod, replay
 
 
 class CounterTimingTests(unittest.TestCase):
+    def test_8206hr_startup_loss_and_later_loss_have_the_same_timing(self):
+        # The 400 Hz bench capture starts at 1 and omits counter 42 every cycle.
+        expected = [i % 256 for i in range(1, 512)]
+        received = [i for i in expected if i != 42]
+        rows = replay(pod(Pod8206HR, 400), received, prime_hr=False)
+        gaps = [(i, p) for i, (_, p) in enumerate(rows) if isinstance(p, MissingDataPacket)]
+        self.assertEqual([i for i, _ in gaps], [41, 297])
+        self.assertEqual([p.packet_counter for _, p in rows], expected)
+        for _, p in gaps:
+            self.assertTrue(all(map(math.isnan, (p.ch0, p.ch1, p.ch2))))
+        self.assertEqual([t - rows[0][0] for t, _ in rows],
+                         [i * 2_500_000 for i in range(len(expected))])
+
+    def test_8206hr_probe_handles_wrap_and_loss_on_last_transition(self):
+        counters = [254] + list(range(199)) + [201]
+        rows = replay(pod(Pod8206HR), counters, prime_hr=False)
+        self.assertEqual([p.packet_counter for _, p in rows if isinstance(p, MissingDataPacket)],
+                         [255, 199, 200])
+
+    def test_8206hr_unconfirmed_probe_preserves_only_received_packets(self):
+        for counters in ([40, 41, 43, 44], [1, 3] + [4] * 199):
+            with self.subTest(count=len(counters)):
+                rows = replay(pod(Pod8206HR), counters, prime_hr=False)
+                self.assertEqual([p.packet_counter for _, p in rows], counters)
+                self.assertFalse(any(isinstance(p, MissingDataPacket) for _, p in rows))
+
+    def test_8206hr_startup_requires_at_least_190_unit_steps(self):
+        for losses in (10, 11):
+            with self.subTest(losses=losses):
+                counters = [i + min(i, losses) for i in range(201)]
+                rows = replay(pod(Pod8206HR), counters, prime_hr=False)
+                gaps = [p.packet_counter for _, p in rows if isinstance(p, MissingDataPacket)]
+                self.assertEqual(gaps, list(range(1, 20, 2)) if losses == 10 else [])
+                self.assertEqual([p.packet_counter for _, p in rows
+                                  if not isinstance(p, MissingDataPacket)], counters)
+
+    def test_8206hr_startup_does_not_fill_an_implausible_jump(self):
+        counters = [0, 2] + [n % 256 for n in range(100, 299)]
+        rows = replay(pod(Pod8206HR), counters, prime_hr=False)
+        self.assertEqual([p.packet_counter for _, p in rows if isinstance(p, MissingDataPacket)],
+                         [1])
+
+    def test_8206hr_pending_gap_is_not_carried_over_a_long_pause(self):
+        counters = [1, 3, 4] + list(range(5, 206))
+        arrivals = [0, 2_000_000, 3_000_000] + [300_000_000 + i * 1_000_000 for i in range(201)]
+        rows = replay(pod(Pod8206HR), counters, arrivals, prime_hr=False)
+        self.assertEqual([p.packet_counter for _, p in rows], counters)
+        self.assertEqual(rows[3][0] - rows[0][0], 300_000_000)
+
+    def test_8206hr_pending_packets_are_delivered_before_disconnect_or_error(self):
+        stream = Subject()
+        rows, errors = [], []
+        stream.pipe(timestamp_with_counters(pod(Pod8206HR))).subscribe(rows.append, errors.append)
+        for n in (1, 2, 3):
+            stream.on_next(packet(n))
+        self.assertEqual(len(rows), 3)  # A clean startup has no added delay.
+        stream.on_next(packet(5))
+        stream.on_next(MissingDataPacket.for_disconnect())
+        stream.on_next(packet(10))
+        stream.on_next(packet(12))
+        failure = RuntimeError("reader failed")
+        stream.on_error(failure)
+        self.assertEqual([p.packet_counter for _, p in rows], [1, 2, 3, 5, None, 10, 12])
+        self.assertEqual(errors, [failure])
+
     def test_clean_stream_reports_zero_events_at_shutdown(self):
         with self.assertLogs("Morelia.Stream.timing", level="INFO") as logs:
             replay(pod(Pod8206HR), [254, 255, 0, 1])
