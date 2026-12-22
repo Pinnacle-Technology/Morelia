@@ -7,6 +7,7 @@ import serial.tools.list_ports
 from contextlib import contextmanager
 from threading import Lock, RLock
 from Morelia.Stream.data_flow import DataFlow
+from Morelia.Stream.sink import CSVSink
 from Morelia.Stream.source import get_data_wrapper
 from Morelia.Watchdog.healthSink import HealthSink
 from Morelia.Watchdog.hardwareMonitor import HardwareMonitor
@@ -1515,7 +1516,9 @@ class DataFlowMonitor:
             for sink_config in stream_config["sinks"]:
                 sink_class = sink_config["sink_class"]
                 sink_dict = sink_config["sink_dict"]
-                sinks.append(sink_class(**{**sink_dict,"pod": source}))
+                if sink_class is CSVSink:
+                    sink_dict = {**sink_dict, "recovery_segment": True}
+                sinks.append(sink_class(**sink_dict, pod=source))
 
         # Both rebuild paths converge here so the drain applies to hook-based
         # (runtime-host) and snapshot-based (standalone) reconstruction alike.
